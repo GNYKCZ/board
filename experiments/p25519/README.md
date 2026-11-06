@@ -1,5 +1,18 @@
 # 255 位独立实验
 
+三板实机工作在 `E:\secure\board-p25519` 的 `experiment/p25519-three-board` 分支推进。回退步骤和原实测镜像见 [M127 回退](../../rollback/m127-spi225/README.md)。
+
+首个实机入口是 P2 算术周期测试。打开本仓库的 `P2/P2.uvprojx`，在 C/C++ 预处理宏中追加 `P25519_CYCLE_BENCH`，Rebuild 并按原操作烧录 P2。也可以用下面的命令构建带原启动代码、调试符号和向量的探针 AXF。
+
+```powershell
+Set-Location E:\secure\board-p25519
+& E:\secure\secure_pid_hvac\.venv\Scripts\python.exe -X utf8 tests/check_peer_build.py --p25519-cycle-bench
+```
+
+该命令输出 `tests/Build/p25519/board-probe/P2/P2.axf`。调试运行后，在 `p255_bench_run` 返回处暂停并读取 `p255_cycle_report`，用计数除以 72 得到微秒。探针模式不会进入正常 peer 业务。删除该宏再 Rebuild 即恢复默认 M127 程序。默认 ARM 链接检查确认探针符号已剔除。
+
+当前阶段覆盖 P2 上的域内核计时入口。G、P1、P2 的 255 位线格式和材料流仍待同步接入。三板实验要在整板链接、同轮数值和时序验证之后再与 2.25 MHz M127 基线比较。
+
 运行方式
 
 ```powershell
@@ -7,7 +20,7 @@
 & E:\secure\secure_pid_hvac\.venv\Scripts\python.exe board/experiments/p25519/build_arm.py
 ```
 
-实验由单独的构建入口选择。原 Keil 工程继续编译原 M127 源文件，实验的目标文件只写到 `board/tests/Build/p25519`。以后如果接入双域固件，建议由构建配置在编译时选择一组源文件。
+默认路径使用 M127。周期探针由编译期宏选择，主机和 ARM 实验产物写到 `tests/Build/p25519`。
 
 Python 参考使用独立大整数运算，覆盖候选拒绝上限和 24 拍公开测量下的 Beaver 前后缀与截断递推。回放使用确定性测试随机数，供数学对拍。生产 ChaCha20 材料流、三板线格式和导出还在迁移清单中。
 

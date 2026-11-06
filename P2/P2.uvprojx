@@ -555,6 +555,21 @@
           </Files>
         </Group>
         <Group>
+          <GroupName>P25519 cycle experiment</GroupName>
+          <Files>
+            <File>
+              <FileName>p25519.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\experiments\p25519\p25519.c</FilePath>
+            </File>
+            <File>
+              <FileName>cycle_probe.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\experiments\p25519\cycle_probe.c</FilePath>
+            </File>
+          </Files>
+        </Group>
+        <Group>
           <GroupName>Gateway protocol</GroupName>
           <Files>
             <File>

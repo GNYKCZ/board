@@ -1,4 +1,4 @@
-/* Last modified: 2026-11-05 22:45 +08:00. SPI1 2.25 MHz from P1; duplex, local records, bounded lookahead; 4 KiB stack. */
+/* Last modified: 2026-11-06 09:50 +08:00. Add opt-in P25519 cycle probe on the experiment branch. */
 #include "board.h"
 #include "oled.h"
 #include "field.h"
@@ -7,9 +7,17 @@
 #include "test_records.h"
 #include "peer_service.h"
 
+#if defined(P25519_CYCLE_BENCH)
+void p255_bench_run(void);
+#endif
+
 int main(void)
 {
     uint32_t init_result=Board_Init();
+#if defined(P25519_CYCLE_BENCH)
+    if (init_result==0U) { p255_bench_run(); }
+    for (;;) { __WFI(); }
+#else
 #if BOARD_OLED_ENABLED
     OLED_ShowBootRole();
 #endif
@@ -45,4 +53,5 @@ int main(void)
 #endif
         if (!work) { __WFI(); }
     }
+#endif
 }

@@ -1,4 +1,5 @@
 """Compile both current peer Keil source sets and verify the linked vectors."""
+import argparse
 import os
 import json
 from pathlib import Path
@@ -10,14 +11,14 @@ from stack_budget import check_stack
 
 BOARD=Path(__file__).resolve().parents[1]
 
-def check():
+def check(cycle_bench=False):
     compiler=Path(os.environ.get("BOARD_ARMCC","D:/Keil_v5/ARM/ARMCC"))
-    out=BOARD/"tests/Build/peers"
+    out=BOARD/("tests/Build/p25519/board-probe" if cycle_bench else "tests/Build/peers")
     out.mkdir(parents=True,exist_ok=True)
     results=[]
     def run(tool,*args):
         subprocess.run([str(compiler/"bin"/(tool+".exe")),*map(str,args)],check=True)
-    for role in ("P1","P2"):
+    for role in (("P2",) if cycle_bench else ("P1","P2")):
         folder=BOARD/role
         targets=ET.parse(folder/f"{role}.uvprojx").findall("./Targets/Target")
         assert len(targets)==1
@@ -30,6 +31,8 @@ def check():
         controls=target.find(".//Cads/VariousControls")
         includes=[folder/p.replace("\\","/") for p in controls.findtext("IncludePath").split(";")]
         defines=controls.findtext("Define").split(",")
+        if cycle_bench:
+            defines.append("P25519_CYCLE_BENCH")
         output=out/role
         output.mkdir(exist_ok=True)
         objects=[]
@@ -59,18 +62,25 @@ def check():
         for symbol,index in handlers:
             match=re.search(rf"^\s+{symbol}\s+0x([0-9a-fA-F]+)\s+Thumb Code",text,re.M)
             assert match and vectors[index]==int(match[1],16),(role,symbol)
-        for symbol in ("PeerService_Init","PeerService_Poll","PeerBoard_CheckIdle","PeerExport_Poll"):
+        required = ("p255_bench_run",) if cycle_bench else (
+            "PeerService_Init","PeerService_Poll","PeerBoard_CheckIdle","PeerExport_Poll")
+        for symbol in required:
             assert re.search(rf"^\s+{symbol}\s+0x[0-9a-fA-F]+\s+Thumb Code",text,re.M),symbol
         for symbol in ("TwoBoardTest_Init","TwoBoardTest_Poll","Transport_ClientReceive","Transport_ClientSend"):
             assert not re.search(rf"^\s+{symbol}\s+0x[0-9a-fA-F]+\s+Thumb Code",text,re.M),symbol
+        excluded = "PeerService_Poll" if cycle_bench else "p255_bench_run"
+        assert not re.search(rf"^\s+{excluded}\s+0x[0-9a-fA-F]+\s+Thumb Code",text,re.M),excluded
         rom=int(re.search(r"Total ROM Size .*?\s(\d+)\s+\(",text)[1])
         ram=int(re.search(r"Total RW\s+Size .*?\s(\d+)\s+\(",text)[1])
         assert rom<=65536 and ram<=20480
         stack=check_stack(next(p for p in paths if p.suffix==".s"),text,output/f"{role}.htm",vectors[0])
         results.append(dict(role=role,rom_bytes=rom,ram_bytes=ram,vectors_verified=True,entry_points=1,**stack))
-        print(f"{role}: production gateway peer linked; ROM={rom}/65536 RAM={ram}/20480; vectors verified")
+        mode = "P25519 cycle probe" if cycle_bench else "production gateway peer"
+        print(f"{role}: {mode} linked; ROM={rom}/65536 RAM={ram}/20480; vectors verified")
         print(f"{role}: stack {stack['stack_bytes']}, known call depth {stack['known_call_depth_bytes']}, reserve check passed")
     (out/"build-summary.json").write_text(json.dumps(dict(passed=True,boards=results),indent=2)+"\n")
 
 if __name__=="__main__":
-    check()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--p25519-cycle-bench", action="store_true")
+    check(parser.parse_args().p25519_cycle_bench)
