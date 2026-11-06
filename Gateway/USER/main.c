@@ -1,4 +1,4 @@
-/* Last modified: 2026-11-05; duplex SPI1, local-only records, bounded lookahead. */
+/* Last modified: 2026-11-06 12:58 +08:00. P25519 three-board public replay. */
 /* Last modified: 2026-11-05 19:40 +08:00. Automatic startup v2; S starts prepared replay; READY PA8. */
 #include "stm32f10x.h"
 #include "gateway.h"

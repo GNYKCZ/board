@@ -1,4 +1,4 @@
-/* Last modified: 2026-11-05 22:45 +08:00. SPI1 2.25 MHz; duplex, local records, bounded lookahead; 4 KiB stack. */
+/* Last modified: 2026-11-06 12:58 +08:00. P25519 three-board public replay. */
 #include "board.h"
 #include "oled.h"
 #include "field.h"

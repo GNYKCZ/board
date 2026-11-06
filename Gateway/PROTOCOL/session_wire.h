@@ -9,7 +9,7 @@
 #define GW_P2_BOOT_BYTES 51U
 /* Startup v2: every SPI clocked request is self-describing, including polls.
  * Responses echo the request sequence; SPI returns the previous response. */
-#define BOOT_BYTES 43U
+#define BOOT_BYTES (WIRE_HEADER_BYTES + 2U * FIELD_BYTES + 2U)
 #define BOOT_REQUEST 0xb0U
 #define BOOT_RESPONSE 0xb1U
 enum BootCommand { BOOT_CONNECT=1, BOOT_PEER, BOOT_PREPARE, BOOT_STATUS };
@@ -29,7 +29,7 @@ int session_wire_hello(uint8_t *out, size_t capacity, WireRole peer, const uint8
 int session_wire_ack(const uint8_t *data, size_t length, WireRole peer, const uint8_t binding[32],
                       uint64_t first, const uint8_t fingerprint[32]);
 int session_wire_ready(const uint8_t data[27], uint64_t first, const uint8_t fingerprint[32]);
-int session_wire_terminal(uint8_t out[43], uint64_t last, const uint8_t manifest[32],
+int session_wire_terminal(uint8_t out[BOOT_BYTES], uint64_t last, const uint8_t manifest[32],
                            unsigned passed, unsigned count, uint32_t error);
 int session_wire_terminal_ack(const uint8_t data[27], uint64_t last, const uint8_t manifest[32]);
 #endif

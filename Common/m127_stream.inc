@@ -47,12 +47,12 @@ static void hmac32(uint8_t out[32],const uint8_t key[32],const uint8_t *message,
 int wire_m127_key(uint8_t out[32],const uint8_t root[32],const uint8_t session[32],
                    const uint8_t controller[32],unsigned id)
 {
-    static const uint8_t profile[32]={0x54,0xde,0xa7,0xd3,0x76,0x4f,0x6f,0x5d,0x61,0x65,0x34,0xfe,0x31,0xd4,0x9a,0x1d,0xb5,0x67,0x62,0x88,0xa6,0x84,0xcf,0x84,0x6e,0x48,0x31,0x60,0xe4,0x6e,0x74,0x65};
-    static const char domain[]="SC-M127-v1/key";
+    static const uint8_t profile[32]={0xf0,0xc4,0xc7,0xbb,0x9c,0xb6,0x1e,0xc4,0xfe,0x1c,0xee,0x1b,0x74,0xf7,0xb,0x5f,0xd8,0xe8,0x9,0x5f,0x79,0x7b,0xdf,0xa3,0xe2,0x38,0x96,0x38,0x8b,0xfa,0x6c,0xdb};
+    static const char domain[]="SC-P25519-v1/key";
     uint8_t salt[32],prk[32],info[sizeof(domain)+66U];
     Sha256 s; unsigned i;
     if (!out || !root || !session || !controller || id<1U || id>5U) { return -1; }
-    init(&s); text_bytes(&s,"SC-M127-v1/salt"); put(&s,0);
+    init(&s); text_bytes(&s,"SC-P25519-v1/salt"); put(&s,0);
     for (i=0;i<32U;++i) { put(&s,session[i]); }
     finish(&s,salt); hmac32(prk,salt,root,32U);
     memcpy(info,domain,sizeof(domain)); memcpy(info+sizeof(domain),profile,32U);
@@ -68,9 +68,9 @@ int wire_seed_stream_init_id(WireSeedStream *s,const uint8_t key[32],uint64_t st
     if (!s) { return -1; }
     memset(s,0,sizeof(*s)); s->failed=1U;
     if (!key || id<1U || id>5U || (id==5U && step!=0U)) { return -1; }
-    memcpy(s->key,key,32); memcpy(s->nonce,"SC01",4);
+    memcpy(s->key,key,32); memcpy(s->nonce,"SC25",4);
     for (i=0;i<8U;++i) { s->nonce[4U+i]=(uint8_t)(step>>(8U*i)); }
-    s->limit=counts[id]; s->max_blocks=id==4U?1U:counts[id];
+    s->limit=counts[id]; s->max_blocks=id==4U?1U:2U*counts[id];
     s->used=64U; s->counter=1U; s->id=id; s->failed=0U; return 0;
 }
 void wire_seed_stream_init(WireSeedStream *s,const uint8_t key[32],const uint8_t digest[32],uint64_t step)
@@ -93,13 +93,13 @@ int wire_seed_read(WireSeedStream *s,uint8_t *out,unsigned count)
 }
 int wire_seed_field(WireSeedStream *s,FieldElement *out)
 {
-    uint8_t bytes[16]; FieldElement value; unsigned i;
+    uint8_t bytes[FIELD_BYTES]; FieldElement value; unsigned i;
     if (!s || !out || s->failed) { return -1; }
     if (s->fields>=s->limit || s->retry>=4U) { s->failed=1U; return -1; }
-    if (wire_seed_read(s,bytes,16U)!=0) { return -1; }
+    if (wire_seed_read(s,bytes,sizeof(bytes))!=0) { return -1; }
     ++s->retry;
-    for (i=0;i<4U;++i) { value.limb[i]=read_le(bytes+4U*i); }
-    value.limb[3]&=0x7fffffffU;
+    for (i=0;i<FIELD_LIMBS;++i) { value.limb[i]=read_le(bytes+4U*i); }
+    value.limb[FIELD_LIMBS-1U]&=0x7fffffffU;
     clear_secret(bytes,sizeof(bytes));
     if (!field_is_canonical(&value)) {
         if (s->retry==4U) { s->failed=1U; return -1; }

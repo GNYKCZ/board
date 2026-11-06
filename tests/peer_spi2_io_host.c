@@ -11,7 +11,7 @@ DMA_TypeDef dma1;
 DMA_Channel_TypeDef channels[8];
 EXTI_TypeDef exti;
 AFIO_TypeDef afio;
-static uint8_t bytes[71];
+static uint8_t bytes[WIRE_P2_COMPACT_MAX_BYTES];
 
 static void reset(void)
 {
@@ -43,7 +43,7 @@ static void stopped(void)
 }
 int main(void)
 {
-    const unsigned commands[]={19U,43U,71U}, replies[]={31U,35U,51U};
+    const unsigned commands[]={19U,BOOT_BYTES,WIRE_P2_COMPACT_MAX_BYTES}, replies[]={31U,WIRE_P2_COMPACT_RESULT_BYTES,BOOT_BYTES};
     unsigned i,tail;
     for (tail=0U;tail<2U;++tail) {
         for (i=0U;i<3U;++i) {
@@ -66,8 +66,8 @@ int main(void)
         reset(); assert(PeerSPI2_Send(bytes,replies[i])==0); select_bus(); end_bus(replies[i]+1U,0U);
         assert(g_peer_spi2.error==PEER_SPI2_LENGTH); stopped();
     }
-    reset(); assert(PeerSPI2_Listen(bytes)==0); select_bus(); end_bus(43U,1U);
-    assert(g_peer_spi2.state==PEER_SPI2_DONE && g_peer_spi2.received==43U && !g_peer_spi2.transmitting);
+    reset(); assert(PeerSPI2_Listen(bytes)==0); select_bus(); end_bus(BOOT_BYTES,1U);
+    assert(g_peer_spi2.state==PEER_SPI2_DONE && g_peer_spi2.received==BOOT_BYTES && !g_peer_spi2.transmitting);
     reset(); assert(PeerSPI2_Receive()==0); select_bus(); end_bus(18U,0U);
     assert(g_peer_spi2.error==PEER_SPI2_LENGTH); stopped();
     reset(); assert(PeerSPI2_Receive()==0); select_bus();

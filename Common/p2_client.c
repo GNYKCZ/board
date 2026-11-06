@@ -4,7 +4,7 @@
 enum { EMPTY, FILLING, VALID, SPENT };
 enum { READ_NONE, READ_STATUS, READ_BUSY, READ_RESULT };
 enum { FRAGMENT = 0x21, QUERY, STATUS, PERMIT = 0x25 };
-enum { HEADER_BYTES = 25, CRC_BYTES = 2, CHUNK_BYTES = 36, COMPACT_CHUNK_BYTES = 52,
+enum { HEADER_BYTES = 25, CRC_BYTES = 2, CHUNK_BYTES = 36, COMPACT_CHUNK_BYTES = WIRE_P2_COMPACT_CHUNK_BYTES,
        CORRECTION_BYTES = RUNTIME_CORRECTION_WORDS * FIELD_BYTES,
        CHUNKS = (CORRECTION_BYTES + CHUNK_BYTES - 1) / CHUNK_BYTES, COMPACT_CHUNKS = 4 };
 
@@ -133,7 +133,7 @@ static int stage_fragment(P2ClientSlot *slot, unsigned index, const uint8_t *bod
     size_t offset, expected, i;
     uint8_t bit;
     uint8_t *raw = (uint8_t *)slot->correction;
-    if (index >= chunks || slot->phase >= VALID) { return -1; }
+    if (chunks > 8U || index >= chunks || slot->phase >= VALID) { return -1; }
     offset = (size_t)index * chunk;
     expected = CORRECTION_BYTES - offset;
     if (expected > chunk) { expected = chunk; }

@@ -14,7 +14,7 @@ static uint32_t dot_cycles(const P255 *x, const P255 *y, unsigned terms)
         P255 result;
         for (col=0;col<terms;++col) { p255_acc_add(&acc,x,y); }
         p255_acc_finish(&result,&acc);
-        cycle_sink=result.word[row];
+        cycle_sink=result.limb[row];
     }
     elapsed=*counter-start;
     return elapsed;
@@ -33,18 +33,18 @@ void p255_bench_run(void)
     p255_cycle_report.self_check=0;
     p255_cycle_report.prefix50=p255_cycle_report.dealer30=0;
     p255_cycle_report.suffix10=p255_cycle_report.scale8=0;
-    x.word[0]--;
+    x.limb[0]--;
     p255_scale(&y,&x);
     p255_unscale(&z,&y);
     for (i=0;i<8;++i) {
-        if (x.word[i]!=z.word[i]) { return; }
+        if (x.limb[i]!=z.limb[i]) { return; }
     }
     {
         P255Accumulator acc={{0}};
         for (i=0;i<10;++i) { p255_acc_add(&acc,&x,&x); }
         p255_acc_finish(&z,&acc);
-        if (z.word[0]!=10U) { return; }
-        for (i=1;i<8;++i) { if (z.word[i]!=0U) { return; } }
+        if (z.limb[0]!=10U) { return; }
+        for (i=1;i<8;++i) { if (z.limb[i]!=0U) { return; } }
     }
     p255_cycle_report.self_check=1;
     *demcr|=1UL<<24;
@@ -60,7 +60,7 @@ void p255_bench_run(void)
     for (i=0;i<4;++i) {
         p255_scale(&y,&x);
         p255_unscale(&z,&y);
-        cycle_sink=z.word[i];
+        cycle_sink=z.limb[i];
     }
     p255_cycle_report.scale8=*counter-start;
 }

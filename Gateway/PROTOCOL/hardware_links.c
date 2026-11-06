@@ -1,6 +1,7 @@
 #include "hardware_links.h"
 #include "gateway.h"
 #include "session_wire.h"
+#include "p1_link.h"
 #include "usart2_p1.h"
 #include "spi2_p2.h"
 #include "gateway_config.h"
@@ -9,7 +10,7 @@
 
 typedef struct {
     const GatewayLinkRequest *request;
-    uint8_t tx[71], rx[71];
+    uint8_t tx[WIRE_P2_COMPACT_MAX_BYTES], rx[WIRE_P2_COMPACT_MAX_BYTES];
     uint32_t started;
     unsigned stage;
 } HardwarePending;
@@ -71,7 +72,7 @@ static int uart_start(HardwarePending *lane, uint32_t now)
         if (GatewayUart2_Init() != 0) { return -1; }
         uart_initialized = 1U;
     }
-    if (request->kind!=GW_IO_INPUT || tx_length!=43U || rx_length!=27U) { return -1; }
+    if (request->kind!=GW_IO_INPUT || tx_length!=CLIENT_UART_INPUT_BYTES || rx_length!=CLIENT_UART_RESULT_BYTES) { return -1; }
     memcpy(lane->tx,request->tx,tx_length);
     if (GatewayUart2_Receive(lane->rx, (uint16_t)rx_length) != 0) { return -1; }
     if (GatewayUart2_Send(lane->tx, (uint16_t)tx_length) != 0) { return -1; }
@@ -90,8 +91,8 @@ static int spi_start(HardwarePending *lane, uint32_t now)
     memset(lane->tx, 0, sizeof(lane->tx));
         switch (request->kind) {
         case GW_IO_PERMIT: case GW_IO_QUERY: length = 19U; break;
-        case GW_IO_MATERIAL: length = 71U; break;
-        case GW_IO_RESULT: length = 35U; break;
+        case GW_IO_MATERIAL: length = WIRE_P2_COMPACT_MAX_BYTES; break;
+        case GW_IO_RESULT: length = WIRE_P2_COMPACT_RESULT_BYTES; break;
         case GW_IO_CREDIT: length = 31U; break;
         default: return -1;
         }
@@ -126,7 +127,7 @@ static void complete(enum GatewayPort port, int success, uint32_t now)
     (void)Gateway_LinkComplete(port, token, success ? data : NULL, success ? length : 0U, success, now);
 }
 
-/* Startup v2 uses the same 43-byte typed frame in both directions. SPI replies
+/* Startup v2 uses the same fixed-length typed frame in both directions. SPI replies
  * are pipelined: resend the SAME request until its echoed sequence is observed.
  * READY-high is admissible at first contact because no untyped read is issued. */
 static unsigned boot_port(void)
@@ -303,7 +304,7 @@ int GatewayLinks_TerminalBegin(uint64_t last, const uint8_t manifest[32], unsign
     if (GatewayLinks_Busy() || manifest == NULL || GatewayUart2_Init() != 0) { return -1; }
     if (session_wire_terminal(lane->tx, last, manifest, passed, count, error) != 0) { return -1; }
     memcpy(terminal_manifest, manifest, 32U); terminal_step = last;
-    if (GatewayUart2_Receive(lane->rx, 27U) != 0 || GatewayUart2_Send(lane->tx, 43U) != 0) { return -1; }
+    if (GatewayUart2_Receive(lane->rx, 27U) != 0 || GatewayUart2_Send(lane->tx, BOOT_BYTES) != 0) { return -1; }
     terminal_started = now; terminal_active = 1U;
     return 0;
 }

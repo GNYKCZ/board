@@ -11,7 +11,7 @@ DMA_Channel_TypeDef channels[8];
 EXTI_TypeDef exti;
 AFIO_TypeDef afio;
 static uint16_t microseconds;
-static uint8_t tx[71], rx[71];
+static uint8_t tx[123], rx[123];
 uint16_t Timebase_Microseconds(void) { return microseconds; }
 
 static void start_low(uint32_t now, unsigned length)
@@ -53,7 +53,7 @@ static void clock_transfer(uint32_t now, unsigned length)
 }
 int main(void)
 {
-    static const unsigned lengths[] = {19U,31U,35U,51U,71U};
+    static const unsigned lengths[] = {19U,31U,51U,75U,123U};
     unsigned i;
     gpio_a.IDR=GW_P2_READY_PIN;
     SPI2P2_Init();
@@ -100,7 +100,7 @@ int main(void)
     assert(g_spi2_p2.error == SPI2_READY_ERROR); /* READY was never withdrawn. */
 
     assert(GatewayUart2_Init() == 0);
-    assert(GatewayUart2_Receive(rx, 27U) == 0 && GatewayUart2_Send(tx, 43U) == 0);
+    assert(GatewayUart2_Receive(rx, 43U) == 0 && GatewayUart2_Send(tx, 75U) == 0);
     channels[6].CNDTR = channels[7].CNDTR = 0U;
     dma1.ISR = DMA_ISR_TCIF6 | DMA_ISR_TCIF7;
     GatewayUart2_RxIRQ();

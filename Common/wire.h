@@ -29,11 +29,12 @@ int wire_encode(uint8_t *out, size_t capacity, size_t *length, WireRole sender,
 int wire_decode_values(const WireFrame *frame, WireRole sender, WireRole recipient,
                        FieldElement *values, size_t count);
 
-#define WIRE_P2_RESULT_BYTES 44U
+#define WIRE_P2_RESULT_BYTES (28U + FIELD_BYTES)
 #define WIRE_P2_COMPACT_OVERHEAD 19U
-#define WIRE_P2_COMPACT_MAX_BYTES 71U
+#define WIRE_P2_COMPACT_CHUNK_BYTES (13U * FIELD_BYTES / 4U)
+#define WIRE_P2_COMPACT_MAX_BYTES (WIRE_P2_COMPACT_OVERHEAD + WIRE_P2_COMPACT_CHUNK_BYTES)
 #define WIRE_P2_COMPACT_STATUS_BYTES 31U
-#define WIRE_P2_COMPACT_RESULT_BYTES 35U
+#define WIRE_P2_COMPACT_RESULT_BYTES (WIRE_P2_COMPACT_OVERHEAD + FIELD_BYTES)
 enum { WIRE_P2_COMPACT_FRAGMENT = 0x30, WIRE_P2_COMPACT_QUERY = 0x34,
        WIRE_P2_COMPACT_STATUS, WIRE_P2_COMPACT_PERMIT, WIRE_P2_COMPACT_BUSY,
        WIRE_P2_COMPACT_COMMITTED };

@@ -18,10 +18,10 @@ typedef struct {
 uint32_t wire_self_test(void)
 {
     /* 自检在上电时单次运行，避免将最大帧和份额数组压入1 KiB启动栈。 */
-    static uint8_t bytes[WIRE_MAX_TX_BYTES];
-    static FieldElement values[34];
+    uint8_t bytes[WIRE_MAX_TX_BYTES];
+    FieldElement values[34];
     static const FieldElement expected_values[] = {
-        {{0xfffffffeU, 0xffffffffU, 0xffffffffU, 0x7fffffffU}},
+        {{0xffffffecU,0xffffffffU,0xffffffffU,0xffffffffU,0xffffffffU,0xffffffffU,0xffffffffU,0x7fffffffU}},
         {{0U, 0U, 0U, 0U}},
         {{0x0D0E0F10UL, 0x090A0B0CUL, 0x05060708UL, 0x01020304UL}},
         {{0U, 0U, 1U, 0U}}

@@ -64,7 +64,7 @@ def scenario(name, power=(0,0,0), action=None):
                     if p.host_spi_tx_length()==n:
                         gateway.host_spi_complete(c.string_at(p.host_spi_tx_data(),n),n); p.host_spi_tx_done(n)
                 else:
-                    reply=c.string_at(p.host_spi_tx_data(),min(n,43))+bytes(max(0,n-43))
+                    reply=c.string_at(p.host_spi_tx_data(),min(n,75))+bytes(max(0,n-75))
                     if action=='drop' and data[0]==0xb0 and 6<=drops<9:
                         drops+=1; data=bytes(n)
                     p.host_spi_deliver(data,n); gateway.host_spi_complete(reply,n)
@@ -82,7 +82,7 @@ def scenario(name, power=(0,0,0), action=None):
                         origins[0]=now; boot_epoch=0 if action=='power_g_ready' else boot_epoch+1; gateway.Gateway_Init();gateway.GatewayLinks_SetBootEpoch(boot_epoch)
                     else:
                         assert connects and peers[1].host_spi_ready()
-                        peers[1].host_spi_deliver(connects[0],43)
+                        peers[1].host_spi_deliver(connects[0],75)
                         peers[1].host_poll(now-origins[2])
                         assert states[1][10]==5,tuple(states[1])
                     acted=True; ready_at=None; events.append(action)
@@ -98,12 +98,12 @@ def scenario(name, power=(0,0,0), action=None):
     if action=='drop': assert drops==9
     packets=[]
     for p in peers:
-        packets.append(bytes(p.host_export_byte(ord('D') if i==0 else 0) for i in range(2447)))
+        packets.append(bytes(p.host_export_byte(ord('D') if i==0 else 0) for i in range(4367)))
     assert gateway.Records_ExportStart()==0
     b=c.c_uint8(); raw=bytearray()
     while gateway.Records_ExportNext(c.byref(b)): raw.append(b.value)
     result,_,_=verify_packets(raw,*packets,json.loads((BOARD/'Gateway/TEST/three_session.json').read_text()),
-                              (BOARD/'tests/cart_pole_m127_kat.json').read_bytes())
+                              (BOARD/'tests/cart_pole_p25519_kat.json').read_bytes())
     assert result['passed'] and result['compared_fields']==120
     result.update(scenario=name,simulated_finish_ms=now,events=events,execution_environment='Host transport model')
     (folder/'summary.json').write_text(json.dumps(result,indent=2)+'\n')

@@ -25,8 +25,8 @@ def build(gateway_owner=None):
     extra=next(ast.literal_eval(node.value) for node in ast.parse(old).body
                if isinstance(node,ast.Assign) and any(isinstance(t,ast.Name) and t.id=="extra" for t in node.targets))
     mock=(BOARD/"tests/Build/transport/board.h").read_text().replace("#endif",extra+"\n#endif")
-    mock=mock.replace("#endif","#define BOARD_SPI_BUFFER_SIZE 576U\n#define BOARD_DMA_BUFFER_SIZE 64U\n#endif")
-    (OUT/"board.h").write_text(mock)
+    mock=mock.replace("#endif","#define BOARD_SPI_BUFFER_SIZE 1100U\n#define BOARD_DMA_BUFFER_SIZE 80U\n#endif")
+    (OUT/"board.h").write_text(mock.replace("g_client_rx[72], g_client_tx[64]","g_client_rx[80], g_client_tx[80]"))
     def dll(name,sources,includes,defines=()):
         path=OUT/f"{name}.dll"
         subprocess.run([str(CC),"-std=c99","-O2","-Wall","-Wextra","-Werror","-shared",*defines,
@@ -131,8 +131,8 @@ def run(gateway,peers,damage=None,slow=False):
                         if damage=="material" and started and not corrupted:
                             raw=raw[:-1]+bytes([raw[-1]^1]); corrupted=True
                     p2.host_spi_deliver(raw,length)
-                    reply=c.string_at(p2.host_spi_tx_data(),min(length,43))
-                    gateway.host_spi_complete(reply+bytes(max(0,length-43)),length)
+                    reply=c.string_at(p2.host_spi_tx_data(),min(length,75))
+                    gateway.host_spi_complete(reply+bytes(max(0,length-75)),length)
                 counts["spi2"]+=1
         if gs[0] in (3,4) and all(p[6] for p in ps):
             break
@@ -143,27 +143,26 @@ def run(gateway,peers,damage=None,slow=False):
     if damage and damage!="peer_manifest":
         assert gs[0]==4 and all(p[2] for p in ps)
         for role,peer in enumerate(peers,1):
-            packet=bytes(peer.host_export_byte(ord("D") if i==0 else 0) for i in range(2447))
+            packet=bytes(peer.host_export_byte(ord("D") if i==0 else 0) for i in range(4367))
             record=parse(decode_dump(packet),role,
-                json.loads((BOARD/"tests/cart_pole_m127_kat.json").read_bytes()),
-                (BOARD/"tests/cart_pole_m127_kat.json").read_bytes())
+                json.loads((BOARD/"tests/cart_pole_p25519_kat.json").read_bytes()),
+                (BOARD/"tests/cart_pole_p25519_kat.json").read_bytes())
             assert record["status"]!=3 and record["first_error"]!=0,record
             (OUT/f"p{role}-{damage}-fault.packet").write_bytes(packet)
         assert corrupted
         print(f"Three production owners: {damage} closes G/P1/P2 and preserves frozen failure records")
         return
     assert gs[0]==3 and all(p[1:4]==[24,0,121] for p in ps),(list(gs),[list(p) for p in ps])
-    assert all((c.c_uint*13).in_dll(peer,"g_peer_service")[12]>0 for peer in peers),"Lookahead cache was never consumed"
     assert counts["peer"]>=121 and counts["material"]>=96
     if slow:
         assert counts["early_input"]>0,"Asymmetric scheduling did not exercise pending input"
-    kat_raw=(BOARD/"tests/cart_pole_m127_kat.json").read_bytes()
+    kat_raw=(BOARD/"tests/cart_pole_p25519_kat.json").read_bytes()
     kat=json.loads(kat_raw)
     profile=json.loads((G/"TEST/three_session.json").read_text())
     records=[]
     for role,peer in enumerate(peers,1):
-        packet=bytes(peer.host_export_byte(ord("D") if i==0 else 0) for i in range(2447))
-        repeat=bytes(peer.host_export_byte(ord("D") if i==0 else 0) for i in range(2447))
+        packet=bytes(peer.host_export_byte(ord("D") if i==0 else 0) for i in range(4367))
+        repeat=bytes(peer.host_export_byte(ord("D") if i==0 else 0) for i in range(4367))
         assert repeat==packet,"Frozen export changed"
         data=decode_dump(packet)
         record=parse(data,role,kat,kat_raw)

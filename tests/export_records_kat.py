@@ -7,7 +7,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def render():
-    source = ROOT / "tests/cart_pole_m127_kat.json"
+    source = ROOT / "tests/cart_pole_p25519_kat.json"
     raw = source.read_bytes()
     kat = json.loads(raw)
     def array(name, data):
@@ -16,7 +16,7 @@ def render():
     text += f'#define TEST_KAT_FIRST_STEP UINT64_C({kat["first_step"]})\n'
     text += array("test_kat_controller_digest", bytes.fromhex(kat["controller_sha256"]))
     text += array("test_kat_file_digest", sha256(raw).digest())
-    text += "static const uint8_t test_kat_expected[24][80] = {\n"
+    text += "static const uint8_t test_kat_expected[24][160] = {\n"
     for row in kat["rounds"]:
         data = bytes.fromhex("".join(row["state_be_hex"]) + row["output_be_hex"])
         text += "    {" + ",".join(f"0x{x:02x}" for x in data) + "},\n"

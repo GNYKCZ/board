@@ -11,7 +11,7 @@ SPI_TypeDef spi_one;
 USART_TypeDef usart_one;
 I2C_TypeDef i2c_one;
 EXTI_TypeDef exti_one;
-uint8_t g_spi_rx[576], g_spi_tx[576], g_client_rx[72], g_client_tx[64];
+uint8_t g_spi_rx[1100], g_spi_tx[1100], g_client_rx[72], g_client_tx[64];
 
 static void reset(void)
 {
@@ -34,7 +34,7 @@ static void reset(void)
 int main(void)
 {
     reset();
-    assert(Transport_SPI_Arm(577, 10) == -1);
+    assert(Transport_SPI_Arm(sizeof(g_spi_rx)+1, 10) == -1);
     assert(Transport_SPI_Arm(553, 10) == 0);
     assert(Transport_SPI_Arm(41, 10) == -1);
 #if BOARD_ROLE_P1

@@ -33,7 +33,7 @@ int boot_decode(BootFrame *frame,const uint8_t *data,size_t length,unsigned resp
         data[0]!=(response?BOOT_RESPONSE:BOOT_REQUEST) || data[1]!=2U ||
         data[2]<BOOT_CONNECT || data[2]>BOOT_STATUS || data[3]!=role ||
         memcmp(data+16U,fingerprint,16U)!=0 || data[32]>BOOT_RUNNING) { return -1; }
-    for (i=34U;i<41U;++i) { if (data[i]) { return -1; } }
+    for (i=34U;i<BOOT_BYTES-2U;++i) { if (data[i]) { return -1; } }
     frame->command=data[2]; frame->role=role; frame->sequence=0U; frame->epoch=0U;
     for (i=4U;i<8U;++i) { frame->sequence=(frame->sequence<<8)|data[i]; }
     for (i=8U;i<16U;++i) { frame->epoch=(frame->epoch<<8)|data[i]; }
@@ -67,18 +67,18 @@ int session_wire_ack(const uint8_t *data, size_t length, WireRole peer, const ui
            client_uart_check(data, length) == 0 && data[0] == GW_BOOT_ACK &&
            matches_step(data + 1U, first) && memcmp(data + WIRE_HEADER_BYTES, fingerprint, 16U) == 0 ? 0 : -1;
 }
-int session_wire_terminal(uint8_t out[43], uint64_t last, const uint8_t manifest[32],
+int session_wire_terminal(uint8_t out[BOOT_BYTES], uint64_t last, const uint8_t manifest[32],
                            unsigned passed, unsigned count, uint32_t error)
 {
     unsigned i;
     if (out == NULL || manifest == NULL || passed > 1U || count > 65535U) { return -1; }
-    memset(out, 0, 43U);
+    memset(out, 0, BOOT_BYTES);
     out[0] = GW_TERMINAL; put64(out + 1U, last);
     memcpy(out + 9U, manifest, 16U);
     out[25] = (uint8_t)passed;
     out[26] = (uint8_t)(count >> 8); out[27] = (uint8_t)count;
     for (i = 0U; i < 4U; ++i) { out[28U + i] = (uint8_t)(error >> (24U - 8U * i)); }
-    return client_uart_seal(out, 43U);
+    return client_uart_seal(out, BOOT_BYTES);
 }
 int session_wire_ready(const uint8_t data[27], uint64_t first, const uint8_t fingerprint[32])
 {

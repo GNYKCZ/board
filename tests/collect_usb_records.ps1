@@ -28,20 +28,26 @@ function Get-BoardRecord([string]$PortName, [int]$Role) {
     $port.Handshake = [System.IO.Ports.Handshake]::None
     $port.ReadTimeout = 200
     $port.WriteTimeout = 1000
-    $bytes = New-Object byte[] 2447
+    $bytes = New-Object byte[] 4367
     $received = 0
+    $expected = 13
     $watch = [System.Diagnostics.Stopwatch]::StartNew()
     $lastRequest = -1000
     try {
         $port.Open()
-        while ($received -lt $bytes.Length -and $watch.ElapsedMilliseconds -lt 30000) {
+        while ($received -lt $expected -and $watch.ElapsedMilliseconds -lt 30000) {
             if ($received -eq 0 -and $watch.ElapsedMilliseconds - $lastRequest -ge 1000) {
                 $port.Write('D')
                 $lastRequest = $watch.ElapsedMilliseconds
             }
             try {
-                $amount = $port.Read($bytes, $received, $bytes.Length - $received)
+                $amount = $port.Read($bytes, $received, $expected - $received)
                 $received += $amount
+                if ($received -eq 13 -and $expected -eq 13) {
+                    $payload = ([long]$bytes[9] -shl 24) + ([long]$bytes[10] -shl 16) + ([long]$bytes[11] -shl 8) + $bytes[12]
+                    if ($payload -notin @(2432, 4352)) { throw "Invalid record payload length $payload." }
+                    $expected = [int]$payload + 15
+                }
             } catch [System.TimeoutException] { }
         }
     } finally {
@@ -51,7 +57,7 @@ function Get-BoardRecord([string]$PortName, [int]$Role) {
         if ($received -gt 0) { [System.Array]::Copy($bytes, $saved, $received) }
         [System.IO.File]::WriteAllBytes((Join-Path $capturePath "p$Role-usb.packet"), $saved)
     }
-    if ($received -ne $bytes.Length) { throw "P$Role incomplete export ($received bytes). Capture retained." }
+    if ($received -ne $expected -or $expected -eq 13) { throw "P$Role incomplete export ($received bytes). Capture retained." }
     if ([System.Text.Encoding]::ASCII.GetString($bytes,0,8) -ne 'P2DUMP01' -or $bytes[8] -ne $Role) {
         throw "P$Role wrong port or export header. Capture retained."
     }

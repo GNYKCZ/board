@@ -38,13 +38,13 @@ int refill_store(MaterialRefill *cache, uint64_t step, const RuntimeCorrection *
     return 0;
 }
 
-int refill_encode_fragment(const MaterialRefill *cache, const uint8_t binding[32], uint8_t out[71])
+int refill_encode_fragment(const MaterialRefill *cache, const uint8_t binding[32], uint8_t out[WIRE_P2_COMPACT_MAX_BYTES])
 {
     const RefillSlot *slot = &cache->slots[(unsigned)(cache->next_send % REFILL_SLOTS)];
     if (cache->awaiting_credit || cache->next_send >= cache->end ||
         cache->next_send < cache->base || cache->next_send - cache->base >= REFILL_SLOTS ||
         slot->state != 1U || slot->step != cache->next_send || cache->fragment >= 4U) { return -1; }
-    return wire_p2_compact_encode(out, 71U, binding, (uint8_t)(WIRE_P2_COMPACT_FRAGMENT + cache->fragment),
+    return wire_p2_compact_encode(out, WIRE_P2_COMPACT_MAX_BYTES, binding, (uint8_t)(WIRE_P2_COMPACT_FRAGMENT + cache->fragment),
                                   slot->step, slot->bytes + cache->fragment * REFILL_CHUNK, REFILL_CHUNK);
 }
 

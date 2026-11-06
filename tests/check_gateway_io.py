@@ -11,7 +11,7 @@ OUT = BOARD / "tests/Build/Gateway/io"
 
 def check():
     OUT.mkdir(parents=True, exist_ok=True)
-    cmsis = (GATEWAY / "CORE/stm32f10x.h").read_text()
+    cmsis = (GATEWAY / "CORE/stm32f10x.h").read_text(errors="replace")
     constants = []
     for name, value in re.findall(r"^#define\s+([A-Za-z0-9_]+)\s+\(\(uint(?:8|16|32)_t\)(0x[0-9a-fA-F]+)\)", cmsis, re.M):
         if name.startswith(("SPI_", "DMA_CCR1_", "DMA_ISR_", "DMA_IFCR_", "USART_")):
@@ -114,7 +114,7 @@ static inline void NVIC_EnableIRQ(unsigned x) { (void)x; }
     compiler = Path(os.environ.get("BOARD_HOST_CC", "D:/mingw64/bin/gcc.exe"))
     env = dict(os.environ, PATH=str(compiler.parent) + os.pathsep + os.environ.get("PATH", ""))
     paths = [OUT, GATEWAY / "CONFIG", GATEWAY / "HARDWARE/SPI2_P2",
-             GATEWAY / "HARDWARE/USART2_P1", GATEWAY / "HARDWARE/TIME"]
+             GATEWAY / "HARDWARE/USART2_P1", GATEWAY / "HARDWARE/TIME", GATEWAY / "PROTOCOL"]
     for number in (8,0):
         variant=OUT/f"ready{number}"
         variant.mkdir(exist_ok=True)

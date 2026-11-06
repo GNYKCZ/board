@@ -8,7 +8,7 @@
 #include <string.h>
 
 volatile BoardDiagnostics g_board;
-uint8_t g_spi_rx[576],g_spi_tx[576],g_client_rx[72],g_client_tx[64];
+uint8_t g_spi_rx[1100],g_spi_tx[1100],g_client_rx[80],g_client_tx[80];
 volatile TransportLane g_transport[TRANSPORT_LANES];
 volatile PeerSpi2Diagnostics g_peer_spi2;
 volatile enum GatewayUartState g_gateway_uart_rx,g_gateway_uart_tx;
@@ -24,7 +24,7 @@ EXTI_TypeDef exti_one;
 static uint8_t *uart_rx;
 static const uint8_t *uart_tx;
 static unsigned uart_rx_length,uart_tx_length,spi_tx_length,microseconds;
-static uint8_t spi_rx[72],spi_tx[72];
+static uint8_t spi_rx[124],spi_tx[124];
 static unsigned poll_tick;
 void host_set_poll_tick(unsigned enabled) { poll_tick=enabled; }
 
@@ -84,9 +84,9 @@ int PeerSPI2_Receive(void)
     assert(g_peer_spi2.state==PEER_SPI2_IDLE);
     g_peer_spi2.transmitting=0U; g_peer_spi2.state=PEER_SPI2_ARMED; return 0;
 }
-int PeerSPI2_Listen(const uint8_t reply[43])
+int PeerSPI2_Listen(const uint8_t reply[BOOT_BYTES])
 {
-    int result=PeerSPI2_Receive(); memcpy(spi_tx,reply,43U); spi_tx_length=43U; return result;
+    int result=PeerSPI2_Receive(); memcpy(spi_tx,reply,BOOT_BYTES); spi_tx_length=BOOT_BYTES; return result;
 }
 int PeerSPI2_Send(const uint8_t *bytes,size_t length)
 {

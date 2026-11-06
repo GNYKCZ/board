@@ -35,7 +35,7 @@ extern SPI_TypeDef spi_one;
 extern USART_TypeDef usart_one;
 extern I2C_TypeDef i2c_one;
 extern EXTI_TypeDef exti_one;
-extern uint8_t g_spi_rx[576], g_spi_tx[576], g_client_rx[72], g_client_tx[64];
+extern uint8_t g_spi_rx[1100], g_spi_tx[1100], g_client_rx[72], g_client_tx[64];
 #define GPIOA (&gpio_a)
 #define GPIOB (&gpio_b)
 #define DMA1 (&dma_one)

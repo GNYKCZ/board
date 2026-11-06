@@ -9,9 +9,9 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def generate():
     from hashlib import sha256
-    q=(1<<127)-1
+    q=(1<<255)-19
     context=sha256(b"secure-control.seeded-material.v1\0"+json.dumps(
-        ["sc-m127-chacha20-v1","kat-run","kat-session","kat-epoch",0,str(q),[4,2,1],
+        ["sc-p25519-chacha20-v1","kat-run","kat-session","kat-epoch",0,str(q),[4,2,1],
          [16,16,16,16,16,16,32,16,32,32],64],separators=(",", ":")).encode()).digest()
     binding=sha256(b"minimal-wire-v1\0"+context+b"2").hexdigest()
     directions=[(1,0,1,2),(1,0,2,15),(2,1,2,34),(2,2,1,34),(3,1,2,2),(3,2,1,2),
@@ -20,7 +20,7 @@ def generate():
     for index,(tag,sender,recipient,count) in enumerate(directions):
         step=[0,1,2,400,2**32,0x0102030405060708][index%6]
         values=[(q-1,0,0x102030405060708090A0B0C0D0E0F10,2**64+index)[i%4] for i in range(count)]
-        raw=struct.pack("!BQ",tag,step)+b"".join(x.to_bytes(16,"big") for x in values)
+        raw=struct.pack("!BQ",tag,step)+b"".join(x.to_bytes(32,"big") for x in values)
         rid="round-"+sha256(b"minimal-round-v1\0"+json.dumps(["kat-session",step],separators=(",", ":")).encode()).hexdigest()[:32]
         rows.append(dict(tag=tag,step=step,sender=sender,recipient=recipient,values=values,raw=raw.hex(),
                          computed_round_id=rid,context_digest=context.hex(),binding=binding))
@@ -70,7 +70,7 @@ def main():
     output = ROOT / "tests/Build/wire"
     output.mkdir(parents=True, exist_ok=True)
     (output / "oracle.json").write_text(json.dumps(rows, indent=2), encoding="utf-8")
-    print("M127 wire oracle: 11 directions, all 6 tags, 1663 B including length prefixes")
+    print("P25519 wire oracle: 11 directions and all 6 tags")
 
 
 if __name__ == "__main__":

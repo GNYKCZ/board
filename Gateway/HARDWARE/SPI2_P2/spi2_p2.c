@@ -1,4 +1,5 @@
 #include "spi2_p2.h"
+#include "wire.h"
 #include "stm32f10x.h"
 #include "gateway_config.h"
 #include "timebase.h"
@@ -96,7 +97,7 @@ int SPI2P2_Start(const uint8_t *tx, uint8_t *rx, uint16_t length, uint32_t now, 
     __disable_irq();
     if ((g_spi2_p2.state == SPI2_IDLE || g_spi2_p2.state == SPI2_DONE) &&
         g_spi2_p2.error == SPI2_OK && tx != NULL && rx != NULL &&
-        length != 0U && length <= 71U && budget != 0U && budget < 0x80000000UL) {
+        length != 0U && length <= WIRE_P2_COMPACT_MAX_BYTES && budget != 0U && budget < 0x80000000UL) {
         stop_bus();
         (void)SPI2->DR; (void)SPI2->SR;
         DMA1_Channel4->CPAR = (uint32_t)(uintptr_t)&SPI2->DR;

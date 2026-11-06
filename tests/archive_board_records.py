@@ -17,7 +17,7 @@ def select_kat(packet):
     raw = decode_dump(packet)
     if len(raw) < HEADER:
         raise ValueError("Board record header is incomplete")
-    for name in ("cart_pole_m127_kat.json", "cart_pole_25ms_kat.json"):
+    for name in ("cart_pole_p25519_kat.json", "cart_pole_m127_kat.json", "cart_pole_25ms_kat.json"):
         path = ROOT / "tests" / name
         if path.exists() and sha256(path.read_bytes()).digest() == raw[72:104]:
             return path
@@ -26,9 +26,9 @@ def select_kat(packet):
 
 def decode_dump(raw):
     if raw.startswith(b"P2DUMP01"):
-        if len(raw) < 15 or int.from_bytes(raw[9:13], "big") != HEADER + STEPS * RECORD:
+        if len(raw) < 15 or int.from_bytes(raw[9:13], "big") not in (HEADER + STEPS*96, HEADER + STEPS*176):
             raise ValueError("USB export payload length mismatch")
-        if len(raw) != 13 + HEADER + STEPS * RECORD + 2:
+        if len(raw) != 15 + int.from_bytes(raw[9:13],"big"):
             raise ValueError("USB export was truncated or oversized")
         payload = raw[13:-2]
         if raw[8] != payload[10] or crc_hqx(payload, 0xFFFF) != int.from_bytes(raw[-2:], "big"):
@@ -57,7 +57,7 @@ def decode_dump(raw):
             eof = True
         elif kind not in (3, 5) or count != 4:
             raise ValueError("unsupported HEX record")
-    if not eof or len(memory) != HEADER + STEPS * RECORD:
+    if not eof or len(memory) not in (HEADER + STEPS*96, HEADER + STEPS*176):
         raise ValueError("HEX missing EOF or wrong record region size")
     start, end = min(memory), max(memory)
     if start < 0x20000000 or end >= 0x20005000 or end - start + 1 != len(memory):
@@ -71,11 +71,14 @@ def checksum(data):
 
 
 def parse(data, role, kat, kat_raw):
-    if len(data) != HEADER + STEPS * RECORD:
+    width=32 if int(kat["modulus"]).bit_length()>128 else 16
+    record_size=16+5*width
+    schema=2 if width==32 else 1
+    if len(data) != HEADER + STEPS * record_size:
         raise ValueError("dump length mismatch")
     header = data[:HEADER]
     checksum(header)
-    if header[:8] != b"P2REC001" or int.from_bytes(header[8:10], "big") != 1 or header[10] != role:
+    if header[:8] != f"P2REC00{schema}".encode() or int.from_bytes(header[8:10], "big") != schema or header[10] != role:
         raise ValueError("schema or role mismatch")
     status, count = header[11], int.from_bytes(header[14:16], "big")
     if int.from_bytes(header[12:14], "big") != STEPS or not 0 <= count <= STEPS:
@@ -87,12 +90,13 @@ def parse(data, role, kat, kat_raw):
     rows = []
     modulus = int(kat["modulus"])
     for index in range(count):
-        row = data[HEADER + index * RECORD:HEADER + (index + 1) * RECORD]
+        row = data[HEADER + index * record_size:HEADER + (index + 1) * record_size]
         checksum(row)
         step = int.from_bytes(row[:8], "big")
-        values = [int.from_bytes(row[i:i+16], "big") for i in range(8, 88, 16)]
-        flags = int.from_bytes(row[88:92], "big")
-        if step != kat["first_step"] + index or any(x >= modulus for x in values) or row[92:94] != b"\0\0":
+        flags_offset=8+5*width
+        values = [int.from_bytes(row[i:i+width], "big") for i in range(8, flags_offset, width)]
+        flags = int.from_bytes(row[flags_offset:flags_offset+4], "big")
+        if step != kat["first_step"] + index or any(x >= modulus for x in values) or row[flags_offset+4:flags_offset+6] != b"\0\0":
             raise ValueError("step, canonical residue or reserved record bytes")
         rows.append(dict(step=step, values=values, flags=flags))
     return dict(role=role, status=status, count=count, run_id=header[24:40].hex(),
@@ -109,7 +113,7 @@ def compare(first, second, kat):
         for j, (x, y, target) in enumerate(zip(a["values"], b["values"], expected)):
             actual = (x + y) % q
             rows.append(dict(step=a["step"], field=f"state{j}" if j < 4 else "output",
-                             expected=target, actual=f"{actual:032x}", match=actual == int(target, 16)))
+                             expected=target, actual=f"{actual:0{len(target)}x}", match=actual == int(target, 16)))
     passed = (all(p["status"] == 3 and p["count"] == STEPS and p["first_error"] == 0 and
                   all(row["flags"] in (3,5) for row in p["rows"]) for p in (first, second))
               and len(rows) == STEPS * 5 and all(row["match"] for row in rows))
@@ -135,7 +139,7 @@ def main():
             if not match:
                 raise ValueError(f"{role} record symbol missing in map")
             address = int(match[1], 16)
-            print(f'{role} Keil debug command: SAVE "{role.lower()}-records.hex" 0x{address:08x}, 0x{address+HEADER+STEPS*RECORD-1:08x}')
+            print(f'{role} Keil debug command: SAVE "{role.lower()}-records.hex" 0x{address:08x}, 0x{address+HEADER+STEPS*176-1:08x}')
         return
     if not all((args.p1, args.p2, args.out)):
         parser.error("--p1, --p2 and --out are required for archive")

@@ -10,16 +10,16 @@ import re
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
-Q = 170141183460469231731687303715884105727
+Q = (1 << 255) - 19
 MASK32 = (1 << 32) - 1
 
 
 class Element(ct.Structure):
-    _fields_ = [("limb", ct.c_uint32 * 4)]
+    _fields_ = [("limb", ct.c_uint32 * 8)]
 
 
 def element(value):
-    return Element((ct.c_uint32 * 4)(*((value >> (32 * i)) & MASK32 for i in range(4))))
+    return Element((ct.c_uint32 * 8)(*((value >> (32 * i)) & MASK32 for i in range(8))))
 
 
 def integer(value):
@@ -53,11 +53,11 @@ def verify(lib):
         if not condition:
             raise AssertionError(description)
 
-    require(ct.sizeof(Element) == 16, "FieldElement必须为16字节")
+    require(ct.sizeof(Element) == 32, "FieldElement必须为32字节")
     require(integer(Element.in_dll(lib, "FIELD_MODULUS")) == Q, "C模数与配置不同")
     require(lib.field_self_test() == 0, "固件公开向量自检失败")
     edges = {0, 1, 2, Q - 1, Q - 2, Q // 2, Q // 2 + 1}
-    for bit in [16, 31, 32, 63, 64, 95, 96, 126, 127]:
+    for bit in [16, 31, 32, 63, 64, 95, 96, 126, 127, 254, 255]:
         edges.update(value for value in [(1 << bit) - 1, 1 << bit, (1 << bit) + 1,
                                         Q - (1 << bit)] if 0 <= value < Q)
     rng = random.Random(0xF103C8)  # 仅用于可重复测试；不参与固件随机材料。
@@ -86,9 +86,9 @@ def verify(lib):
 
     for value in sorted(edges) + [rng.randrange(Q) for _ in range(1000)]:
         number = element(value)
-        encoded = (ct.c_uint8 * 16)()
+        encoded = (ct.c_uint8 * 32)()
         require(lib.field_to_bytes_be(encoded, ct.byref(number)) == 0
-                and bytes(encoded) == value.to_bytes(16, "big"), "大端编码")
+                and bytes(encoded) == value.to_bytes(32, "big"), "大端编码")
         decoded = element(17)
         require(lib.field_from_bytes_be(ct.byref(decoded), encoded) == 0
                 and integer(decoded) == value, "大端解码")
@@ -122,15 +122,15 @@ def verify(lib):
 
     good, result = element(1), element(99)
     require(lib.field_is_canonical(None) == 0, "NULL canonical")
-    for value in [Q, Q + 1, (1 << 128) - 1]:
+    for value in [Q, Q + 1, (1 << 256) - 1]:
         bad = element(value)
         require(lib.field_is_canonical(ct.byref(bad)) == 0, "非canonical拒绝")
-        encoded = (ct.c_uint8 * 16).from_buffer_copy(value.to_bytes(16, "big"))
+        encoded = (ct.c_uint8 * 32).from_buffer_copy(value.to_bytes(32, "big"))
         require(lib.field_from_bytes_be(ct.byref(result), encoded) == -2
                 and integer(result) == 99, "非法线上数值不自动取模")
-        encoded = (ct.c_uint8 * 16)(*([0xA5] * 16))
+        encoded = (ct.c_uint8 * 32)(*([0xA5] * 32))
         require(lib.field_to_bytes_be(encoded, ct.byref(bad)) == -2
-                and bytes(encoded) == bytes([0xA5] * 16), "非法发送值不改输出")
+                and bytes(encoded) == bytes([0xA5] * 32), "非法发送值不改输出")
         for name in ["field_add", "field_sub", "field_mul"]:
             function = getattr(lib, name)
             for a, b in [(bad, good), (good, bad)]:
@@ -165,7 +165,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--compiler", default="D:/mingw64/bin/gcc.exe")
     args = parser.parse_args()
-    candidate = ROOT / "tests/m127_profile.json"
+    candidate = ROOT / "tests/cart_pole_p25519_kat.json"
     configured = int(json.loads(candidate.read_text())["modulus"])
     if configured != Q:
         raise RuntimeError("数值候选模数已变化，必须重新审查固定域常数")

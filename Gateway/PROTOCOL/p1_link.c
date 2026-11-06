@@ -2,7 +2,7 @@
 
 static int valid_length(size_t length)
 {
-    return length == CLIENT_UART_INPUT_BYTES || length == CLIENT_UART_RESULT_BYTES;
+    return length == CLIENT_UART_INPUT_BYTES || length == CLIENT_UART_RESULT_BYTES || length == 27U;
 }
 
 int client_uart_seal(uint8_t *frame, size_t length)

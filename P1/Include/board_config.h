@@ -16,8 +16,8 @@
 #define BOARD_OLED_RESET_PIN          GPIO_Pin_0
 #define BOARD_OLED_DC_PORT            GPIOA
 #define BOARD_OLED_DC_PIN             GPIO_Pin_1
-#define BOARD_DMA_BUFFER_SIZE         64U
-#define BOARD_SPI_BUFFER_SIZE         576U
+#define BOARD_DMA_BUFFER_SIZE         80U
+#define BOARD_SPI_BUFFER_SIZE         1100U
 #define BOARD_EXPECTED_HCLK           72000000UL
 #define BOARD_SPI_PRESCALER           SPI_BaudRatePrescaler_32 /* SPI1: 72 MHz / 32 = 2.25 MHz */
 

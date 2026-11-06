@@ -35,8 +35,8 @@ int test_records_begin(TestRecords *records, unsigned role, const uint8_t run_id
 {
     if (records == NULL || run_id == NULL || (role != 1U && role != 2U)) { return -1; }
     memset(records, 0, sizeof(*records));
-    memcpy(records->bytes, "P2REC001", 8U);
-    records->bytes[9] = 1U;
+    memcpy(records->bytes, "P2REC002", 8U);
+    records->bytes[9] = 2U;
     records->bytes[10] = (uint8_t)role;
     records->bytes[STATUS_OFFSET] = TEST_RUNNING;
     records->bytes[13] = TEST_RECORD_STEPS;
@@ -84,7 +84,7 @@ int test_records_append(TestRecords *records, uint64_t step, const FieldElement 
         (void)field_to_bytes_be(bytes, &sum);
         if (memcmp(bytes, test_kat_expected[count] + i * FIELD_BYTES, FIELD_BYTES) != 0) { matched = 0; }
     }
-    put32(row + 88U, (committed ? 1U : 0U) | (matched ? 2U : 0U));
+    put32(row + 8U+5U*FIELD_BYTES, (committed ? 1U : 0U) | (matched ? 2U : 0U));
     checksum(row, TEST_RECORD_BYTES);
     ++count;
     records->bytes[COUNT_OFFSET] = (uint8_t)(count >> 8);
@@ -106,8 +106,8 @@ int test_records_append_local(TestRecords *records,uint64_t step,const FieldElem
     for (i=0;i<5U;++i) { if (!field_is_canonical(&own[i])) { test_records_fail(records,2U); return -1; } }
     row=records->bytes+TEST_RECORD_HEADER_BYTES+count*TEST_RECORD_BYTES;
     put64(row,step);
-    for (i=0;i<5U;++i) { (void)field_to_bytes_be(row+8U+i*16U,&own[i]); }
-    put32(row+88U,5U); checksum(row,TEST_RECORD_BYTES);
+    for (i=0;i<5U;++i) { (void)field_to_bytes_be(row+8U+i*FIELD_BYTES,&own[i]); }
+    put32(row+8U+5U*FIELD_BYTES,5U); checksum(row,TEST_RECORD_BYTES);
     ++count; records->bytes[COUNT_OFFSET]=(uint8_t)(count>>8); records->bytes[COUNT_OFFSET+1U]=(uint8_t)count;
     if (count==TEST_RECORD_STEPS) { records->bytes[STATUS_OFFSET]=TEST_COMPLETE; }
     checksum(records->bytes,TEST_RECORD_HEADER_BYTES); return 0;

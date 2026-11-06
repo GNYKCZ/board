@@ -22,12 +22,11 @@ volatile PeerServiceDiagnostics g_peer_service;
 static RoundRuntime runtime;
 #if BOARD_ROLE_P1
 static MaterialPool pool;
-static uint8_t pending_input[41];
+static uint8_t pending_input[CLIENT_UART_INPUT_BYTES-2U];
 #else
 static P2Client client;
 #endif
-static FieldElement words[49], own[5], ahead_prefix[30];
-static unsigned ahead_prefix_count;
+static FieldElement words[BOARD_ROLE_P1?49U:36U], own[5];
 static WireSeedStream stream;
 static unsigned seed_index, armed, round_active, seed_valid, seed_ahead;
 static uint64_t seed_step;
@@ -35,7 +34,6 @@ static uint32_t round_started, waiting_started;
 #if !BOARD_ROLE_P1
 static uint16_t peer_ended_us;
 #endif
-static uint8_t application[WIRE_MAX_TX_BYTES];
 static size_t application_length;
 static uint8_t boot_reply[BOOT_BYTES];
 static uint64_t boot_epoch;
@@ -73,7 +71,7 @@ static void finish(unsigned reason)
 #if !BOARD_ROLE_P1
     p2_client_abort(&client);
 #endif
-    memset(&stream,0,sizeof(stream)); memset(words,0,sizeof(words)); memset(ahead_prefix,0,sizeof(ahead_prefix));
+    memset(&stream,0,sizeof(stream)); memset(words,0,sizeof(words));
     g_peer_service.phase=FINISHED;
     PeerExport_Init();
 }
@@ -85,7 +83,7 @@ static int load(FieldElement *out,const uint8_t *data,unsigned count)
 }
 static void init_seed(uint64_t step)
 {
-    seed_index=ahead_prefix_count=0U; seed_step=step; seed_valid=1U;
+    seed_index=0U; seed_step=step; seed_valid=1U;
     (void)peer_seed_digest;
     (void)wire_seed_stream_init_id(&stream,peer_seed_key,step,BOARD_ROLE_P1?1U:2U);
 }
@@ -104,10 +102,6 @@ static int seed_candidate(void)
     result=wire_seed_field(&stream,&words[seed_index]);
     if (result<0) { return -1; }
     if (!result) { return 0; }
-    if (seed_ahead && seed_index<30U) {
-        if (field_sub(&ahead_prefix[seed_index],&runtime.matrix[seed_index],&words[seed_index])!=0) { return -1; }
-        ++ahead_prefix_count;
-    }
     return ++seed_index==count?1:0;
 }
 static int seed_poll(void)
@@ -124,11 +118,9 @@ static int seed_poll(void)
         if (material_stage(&pool,peer_binding,runtime.step,&correction)!=0) { return -1; }
     }
 #endif
-    if (runtime_start_cached(&runtime,runtime.step,words,words+30U,application,sizeof(application),&application_length,
-                             ahead_prefix_count==30U?ahead_prefix:NULL)!=0) {
+    if (runtime_start(&runtime,runtime.step,words,words+30U,g_spi_tx,WIRE_MAX_TX_BYTES,&application_length)!=0) {
         return -1;
     }
-    if (ahead_prefix_count==30U) { ++g_peer_service.ahead_prefix_hits; }
     g_peer_service.phase=PREFIX1;
     return 0;
 }
@@ -159,12 +151,12 @@ static int begin_frame(void)
         length=50U;
     } else {
         uint8_t message=tag(phase);
-        length=message==WIRE_PREFIX?553U:message==WIRE_SUFFIX?41U:message==WIRE_TRUNCATION?73U:9U;
+        length=message==WIRE_PREFIX?WIRE_MAX_TX_BYTES:message==WIRE_SUFFIX?WIRE_HEADER_BYTES+2U*FIELD_BYTES:
+               message==WIRE_TRUNCATION?WIRE_HEADER_BYTES+4U*FIELD_BYTES:WIRE_HEADER_BYTES;
         if (sender(phase)==role || phase==PREFIX1 || phase==SUFFIX1) {
             if ((message==WIRE_READY || message==WIRE_TRUNCATION) &&
-                runtime_emit(&runtime,message,application,sizeof(application),&application_length)!=0) { return -1; }
+                runtime_emit(&runtime,message,g_spi_tx,WIRE_MAX_TX_BYTES,&application_length)!=0) { return -1; }
             if (application_length!=length) { return -1; }
-            memcpy(g_spi_tx,application,length);
         } else { memset(g_spi_tx,0,length); }
     }
     crc=wire_crc16_ccitt_false(g_spi_tx,length);
@@ -217,9 +209,9 @@ static int end_frame(void)
         own[4]=runtime.output;
 #if BOARD_ROLE_P1
         if (runtime_emit(&runtime,WIRE_OUTPUT,g_client_tx,sizeof(g_client_tx),&application_length)!=0 ||
-            application_length!=25U || client_uart_seal(g_client_tx,27U)!=0 ||
-            GatewayUart2_Receive(g_client_rx,43U)!=0 ||
-            GatewayUart2_Send(g_client_tx,27U)!=0) { return -1; }
+            application_length!=CLIENT_UART_RESULT_BYTES-2U || client_uart_seal(g_client_tx,CLIENT_UART_RESULT_BYTES)!=0 ||
+            GatewayUart2_Receive(g_client_rx,BOOT_BYTES)!=0 ||
+            GatewayUart2_Send(g_client_tx,CLIENT_UART_RESULT_BYTES)!=0) { return -1; }
         /* Arm the next request before publishing this result. G can receive our
          * last bit and send again before this main loop observes local TC. */
         g_peer_service.uart_phase=UART_OUTPUT_TX;
@@ -286,15 +278,15 @@ static int uart_poll(void)
         return 1;
     }
     if (state==UART_INPUT_RX && !g_peer_service.input_pending) {
-        if (client_uart_check(g_client_rx,43U)!=0 || g_client_rx[0]!=WIRE_INPUT) { return -1; }
-        memcpy(pending_input,g_client_rx,41U);
+        if (client_uart_check(g_client_rx,CLIENT_UART_INPUT_BYTES)!=0 || g_client_rx[0]!=WIRE_INPUT) { return -1; }
+        memcpy(pending_input,g_client_rx,sizeof(pending_input));
         boot_started=1U; g_peer_service.boot_state=BOOT_RUNNING;
         g_peer_service.uart_phase=UART_BUSY;
         g_peer_service.input_pending=1U; round_active=1U; round_started=g_board.systick_ms;
         return 1;
     }
     if (state==UART_TERMINAL_RX) {
-        uint8_t expected[43];
+        uint8_t expected[BOOT_BYTES];
         if (session_wire_terminal(expected,peer_first+23U,peer_manifest,1U,24U,0U)!=0 ||
             memcmp(expected,g_client_rx,sizeof(expected))!=0 || test_records_status(&g_test_records)!=TEST_COMPLETE) { return -1; }
         memcpy(g_client_tx,g_client_rx,25U); g_client_tx[0]=GW_TERMINAL_ACK;
@@ -371,7 +363,7 @@ static void boot_reset(unsigned error)
     memset((void *)&g_peer_service,0,sizeof(g_peer_service));
     g_peer_service.phase=WAIT_GATEWAY; g_peer_service.boot_error=error;
     g_peer_service.uart_phase=UART_INPUT_RX;
-    armed=round_active=boot_started=seed_valid=seed_ahead=ahead_prefix_count=0U;
+    armed=round_active=boot_started=seed_valid=seed_ahead=0U;
 #if BOARD_ROLE_P1
     boot_reply_pending=0U;
 #endif
@@ -501,9 +493,9 @@ int PeerService_Poll(void)
     }
     if (g_peer_service.phase==WAIT_INPUT && g_peer_service.input_pending) {
 #if BOARD_ROLE_P1
-        status=runtime_input(&runtime,pending_input,sizeof(pending_input),application,sizeof(application),&application_length);
+        status=runtime_input(&runtime,pending_input,sizeof(pending_input),g_spi_tx,WIRE_MAX_TX_BYTES,&application_length);
 #else
-        status=p2_client_apply_input(&client,application,sizeof(application),&application_length);
+        status=p2_client_apply_input(&client,g_spi_tx,WIRE_MAX_TX_BYTES,&application_length);
 #endif
         if (status!=0) { finish(501U); return 0; }
         g_peer_service.input_pending=0U; g_peer_service.phase=SUFFIX1; work=1;

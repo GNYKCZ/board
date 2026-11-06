@@ -87,7 +87,7 @@ int wire_decode_values(const WireFrame *frame, WireRole sender, WireRole recipie
 }
 
 enum { P2_RESULT_TAG = 0x26, P2_RESULT_TOKEN = 16, P2_RESULT_STEP = 17,
-       P2_RESULT_STATUS = 25, P2_RESULT_VALUE = 26, P2_RESULT_CRC = 42 };
+       P2_RESULT_STATUS = 25, P2_RESULT_VALUE = 26, P2_RESULT_CRC = 26 + FIELD_BYTES };
 
 uint16_t wire_crc16_ccitt_false(const uint8_t *data, size_t length)
 {

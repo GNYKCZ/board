@@ -142,7 +142,7 @@ int sc_trunc_prepare(SecureTruncationRound *round, uint8_t party, const FieldEle
         FieldElement mask;
         /* base=m_i+r'_i，掩码为 base+2^16*r_i，只有 P1 加半单位。 */
         (void)field_add(&round->base[i], &raw[i], &r_prime[i]);
-        (void)field_rotate127(&mask, &r[i], 16U);
+        (void)field_scale_q16(&mask, &r[i]);
         (void)field_add(&mask, &mask, &round->base[i]);
         if (party == 0U) { (void)field_add(&mask, &mask, &half); }
         round->masked[i] = mask;
@@ -184,7 +184,7 @@ int sc_trunc_finish(SecureTruncationRound *round, const FieldElement *peer, Fiel
             (void)field_from_i64(&correction, low);
             (void)field_sub(&numerator, &numerator, &correction);
         }
-        (void)field_rotate127(&out[i], &numerator, 111U);
+        (void)field_unscale_q16(&out[i], &numerator);
     }
     return 0;
 }

@@ -26,7 +26,7 @@ static inline void __DSB(void) {}
     env=dict(os.environ,PATH=str(cc.parent)+os.pathsep+os.environ.get("PATH",""))
     output=OUT/"peer_spi2.exe"
     subprocess.run([str(cc),"-std=c99","-O2","-Wall","-Wextra","-Werror","-Wno-pointer-to-int-cast",
-        "-I",str(OUT),"-I",str(BOARD/"Platform"),str(BOARD/"Platform/peer_spi2.c"),
+        "-I",str(OUT),"-I",str(BOARD/"Platform"),"-I",str(BOARD/"Gateway/PROTOCOL"),"-I",str(BOARD/"Common"),str(BOARD/"Platform/peer_spi2.c"),
         str(BOARD/"tests/peer_spi2_io_host.c"),"-o",str(output)],check=True,env=env)
     subprocess.run([str(output)],check=True,env=env)
 

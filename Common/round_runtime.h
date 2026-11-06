@@ -17,7 +17,6 @@ typedef struct {
         SecureMatrixRound matrix;
         SecureTruncationRound truncation;
     } compute;
-    FieldElement scratch[SC_PREFIX_WORDS];
     FieldElement masks[SC_STATE][2];
     FieldElement pending[SC_STATE];
     FieldElement output;

@@ -52,7 +52,8 @@ def main():
     (args.out/'timing-summary.json').write_text(json.dumps(summary,indent=2)+'\n')
     with (args.out/'timing.csv').open('w',newline='',encoding='utf-8-sig') as f:
         w=csv.DictWriter(f,fieldnames=list(timeline[0]));w.writeheader();w.writerows(timeline)
-    report=['# 三板M127实板时序分析','',
+    wire_bytes, online_bytes = (1335,236) if int(session['modulus']).bit_length()>128 else (695,140)
+    report=['# 三板实板时序分析','',
             f'来源：{args.g.parent.name}、{args.p1.parent.name}，按操作者说明为同轮。三包CRC、配置、24个输出及120个重构字段全部通过。P2为真实导出包。',
             '', '所有延迟来自G同一毫秒时钟。P1/P2包提供份额与提交状态，没有阶段时间戳，不能用包导出时间推断板内耗时。',
             '', '| 指标 | 最小ms | 平均ms | 中位ms | 最大ms | 峰峰差ms |','|---|---:|---:|---:|---:|---:|']
@@ -67,7 +68,7 @@ def main():
                       ('round','latency_ms','apply_lag_ms','maintenance_ms','idle_ms','sample_interval_ms','output_interval_ms','stock','generated','credit_queries'))+' |')
     report+=['','P1/P2两路在G观察的到达时间已写入CSV；其差包含结果链路差异，不等于两板计算耗时差。',
              '两路结果到达与G发布的关系见CSV；这些毫秒快照不能单独证明两板CPU负载相同。',
-             (f"本次声明SPI1={args.spi1_hz}Hz；全双工版本695B纯移位{695*8*1000/args.spi1_hz:.3f}ms，前缀就绪后的140B在线段{140*8*1000/args.spi1_hz:.3f}ms。配置推得的线时间不包含CPU及等待。" if args.spi1_hz and session.get('execution_profile')=='duplex-local-record-v1' else '未在本报告声明SPI1频率，不从重复的公共manifest推断实际SCK。'),
+             (f"本次声明SPI1={args.spi1_hz}Hz；全双工版本{wire_bytes}B纯移位{wire_bytes*8*1000/args.spi1_hz:.3f}ms，前缀就绪后的{online_bytes}B在线段{online_bytes*8*1000/args.spi1_hz:.3f}ms。配置推得的线时间不包含CPU及等待。" if args.spi1_hz and session.get('execution_profile') in ('duplex-local-record-v1','p25519-duplex-local-record-v1') else '未在本报告声明SPI1频率，不从重复的公共manifest推断实际SCK。'),
              '末步无下一步维护，末步库存记录为空而非断供。24组材料、96个补料分片、45次信用查询完整执行；没有记录到业务首错或链路异常。',
              '25ms判断需同时考虑在线延迟及下一步准备。当前回放在上一输出后才进入维护，且以实际提交时间+25ms重设下一目标，超期会推迟后续采样，不会固定相位补采。因此missed_periods是晚于各步目标的次数，不是独立测得的丢样数。',
              '目前数据可测公共输入提交至结果发布，以及施加/维护/等待跨度。ChaCha、域乘法、CRC、ISR、UART/SPI各占多少CPU与关键路径等待无法唯一分解。需要各板微秒阶段事件和共同外部时间轴；不能把并行的P1/P2工作量串行相加。',

@@ -15,7 +15,6 @@ void runtime_abort(RoundRuntime *rt)
         rt->correction = NULL;
         memset(&rt->compute, 0, sizeof(rt->compute));
         memset(rt->masks, 0, sizeof(rt->masks));
-        memset(rt->scratch, 0, sizeof(rt->scratch));
         memset(rt->pending, 0, sizeof(rt->pending));
         memset(&rt->output, 0, sizeof(rt->output));
     }
@@ -123,13 +122,14 @@ int runtime_input(RoundRuntime *rt, const uint8_t *rx, size_t len,
                   uint8_t *tx, size_t cap, size_t *written)
 {
     WireFrame frame;
+    FieldElement scratch[SC_INPUT + RUNTIME_CORRECTION_WORDS];
     size_t count;
     if (rt == NULL || rt->phase != INPUT) { return fail(rt); }
     count = rt->role == WIRE_P1 ? SC_INPUT : SC_INPUT + RUNTIME_CORRECTION_WORDS;
     if (wire_decode(&frame, WIRE_CLIENT, rt->role, rx, len) != 0 ||
         frame.tag != WIRE_INPUT || frame.step != rt->step ||
-        wire_decode_values(&frame, WIRE_CLIENT, rt->role, rt->scratch, count) != 0) { return fail(rt); }
-    return input_values(rt, rt->scratch, rt->scratch + SC_INPUT, tx, cap, written);
+        wire_decode_values(&frame, WIRE_CLIENT, rt->role, scratch, count) != 0) { return fail(rt); }
+    return input_values(rt, scratch, scratch + SC_INPUT, tx, cap, written);
 }
 
 int runtime_input_p2(RoundRuntime *rt, uint64_t step, const FieldElement values[SC_INPUT],
@@ -141,22 +141,21 @@ int runtime_input_p2(RoundRuntime *rt, uint64_t step, const FieldElement values[
     return input_values(rt, values, correction, tx, cap, written);
 }
 
-static int stage_matrix(RoundRuntime *rt)
+static int stage_matrix(RoundRuntime *rt, const FieldElement peer[SC_INPUT])
 {
-    FieldElement raw[SC_ROWS];
+    FieldElement raw[SC_ROWS], scratch[2U*SC_STATE];
     unsigned i;
-    if (sc_finish(&rt->compute.matrix, rt->scratch, raw) != 0) { return fail(rt); }
+    if (sc_finish(&rt->compute.matrix, peer, raw) != 0) { return fail(rt); }
     for (i = 0; i < SC_STATE; ++i) {
-        rt->scratch[i] = rt->masks[i][0];
-        rt->scratch[SC_STATE + i] = rt->masks[i][1];
+        scratch[i] = rt->masks[i][0];
+        scratch[SC_STATE + i] = rt->masks[i][1];
     }
     /* 先保存矩阵输出，再将同一块工作区移交给截断阶段。 */
     memset(&rt->compute, 0, sizeof(rt->compute));
-    if (sc_trunc_prepare(&rt->compute.truncation, party(rt), raw, rt->scratch,
-                         rt->scratch + SC_STATE) != 0) {
+    if (sc_trunc_prepare(&rt->compute.truncation, party(rt), raw, scratch,
+                         scratch + SC_STATE) != 0) {
         return fail(rt);
     }
-    memset(rt->scratch, 0, 2U * SC_STATE * sizeof(FieldElement));
     memset(rt->masks, 0, sizeof(rt->masks));
     rt->output = raw[SC_STATE];
     rt->phase = TRUNCATION;
@@ -176,6 +175,7 @@ static void commit_if_ready(RoundRuntime *rt)
 int runtime_peer(RoundRuntime *rt, const uint8_t *rx, size_t len)
 {
     WireFrame frame;
+    FieldElement scratch[SC_PREFIX_WORDS];
     uint8_t expected_tag;
     size_t count;
     if (rt == NULL) { return -1; }
@@ -192,17 +192,17 @@ int runtime_peer(RoundRuntime *rt, const uint8_t *rx, size_t len)
     }
     if (wire_decode(&frame, peer_role(rt), rt->role, rx, len) != 0 ||
         frame.tag != expected_tag || frame.step != rt->step ||
-        wire_decode_values(&frame, peer_role(rt), rt->role, rt->scratch, count) != 0) {
+        wire_decode_values(&frame, peer_role(rt), rt->role, scratch, count) != 0) {
         return fail(rt);
     }
     switch (expected_tag) {
     case WIRE_PREFIX:
-        if (sc_open_prefix(&rt->compute.matrix, rt->scratch) != 0) { return fail(rt); }
+        if (sc_open_prefix(&rt->compute.matrix, scratch) != 0) { return fail(rt); }
         rt->phase = INPUT;
         return 0;
-    case WIRE_SUFFIX: return stage_matrix(rt);
+    case WIRE_SUFFIX: return stage_matrix(rt,scratch);
     case WIRE_TRUNCATION:
-        if (sc_trunc_finish(&rt->compute.truncation, rt->scratch, rt->pending) != 0) {
+        if (sc_trunc_finish(&rt->compute.truncation, scratch, rt->pending) != 0) {
             return fail(rt);
         }
         rt->phase = READY;
@@ -216,11 +216,12 @@ int runtime_peer(RoundRuntime *rt, const uint8_t *rx, size_t len)
 
 int runtime_emit(RoundRuntime *rt, uint8_t tag, uint8_t *tx, size_t cap, size_t *written)
 {
+    FieldElement scratch[SC_STATE];
     if (rt == NULL) { return -1; }
     if (tag == WIRE_TRUNCATION && rt->phase == TRUNCATION && rt->role == WIRE_P2) {
-        if (sc_trunc_p2_message(&rt->compute.truncation, rt->scratch) != 0 ||
+        if (sc_trunc_p2_message(&rt->compute.truncation, scratch) != 0 ||
             wire_encode(tx, cap, written, rt->role, peer_role(rt), tag, rt->step,
-                        rt->scratch, SC_STATE) != 0) { return fail(rt); }
+                        scratch, SC_STATE) != 0) { return fail(rt); }
         rt->phase = TRUNCATION_TX;
     } else if (tag == WIRE_READY && rt->phase == READY && (rt->ready_flags & READY_EXPORTED) == 0U) {
         if (wire_encode(tx, cap, written, rt->role, peer_role(rt), tag, rt->step,

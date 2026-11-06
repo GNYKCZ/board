@@ -2,6 +2,7 @@
 #define GATEWAY_LINK_H
 #include <stdint.h>
 #include <stddef.h>
+#include "wire.h"
 enum GatewayPort { GW_PORT_P1, GW_PORT_P2, GW_PORTS };
 enum GatewayIOKind { GW_IO_BIND, GW_IO_INPUT, GW_IO_PERMIT, GW_IO_RESULT,
                      GW_IO_MATERIAL, GW_IO_QUERY, GW_IO_CREDIT };
@@ -12,7 +13,7 @@ typedef struct {
     enum GatewayIOKind kind;
     uint32_t token;
     uint64_t step;
-    uint8_t binding[32], tx[71];
+    uint8_t binding[32], tx[WIRE_P2_COMPACT_MAX_BYTES];
     uint16_t tx_length, rx_length;
 } GatewayLinkRequest;
 typedef struct {

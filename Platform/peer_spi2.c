@@ -5,7 +5,7 @@
 
 volatile PeerSpi2Diagnostics g_peer_spi2;
 #if !BOARD_ROLE_P1
-static uint8_t rx[72], tx[72];
+static uint8_t rx[WIRE_P2_COMPACT_MAX_BYTES+1U], tx[WIRE_P2_COMPACT_MAX_BYTES+1U];
 static unsigned capacity;
 static const uint8_t *listen_reply;
 static void stop_bus(void)
@@ -51,10 +51,10 @@ static int arm(const uint8_t *bytes, size_t length)
     int result = -1;
     __disable_irq();
     if (g_peer_spi2.state == PEER_SPI2_IDLE && !g_peer_spi2.error &&
-        (GPIOB->IDR & GPIO_Pin_12) && length <= 71U && (bytes == NULL || length >= 19U)) {
+        (GPIOB->IDR & GPIO_Pin_12) && length <= WIRE_P2_COMPACT_MAX_BYTES && (bytes == NULL || length >= 19U)) {
         stop_bus(); (void)SPI2->DR; (void)SPI2->SR;
         memset(tx,0,sizeof(tx));
-        if (bytes == NULL && listen_reply != NULL) { memcpy(tx,listen_reply,43U); }
+        if (bytes == NULL && listen_reply != NULL) { memcpy(tx,listen_reply,BOOT_BYTES); }
         if (bytes != NULL) { memcpy(tx,bytes,length); }
         capacity = bytes == NULL ? sizeof(rx) : (unsigned)length + 1U;
         DMA1_Channel4->CPAR=(uint32_t)&SPI2->DR; DMA1_Channel4->CMAR=(uint32_t)rx;
@@ -75,7 +75,7 @@ static int arm(const uint8_t *bytes, size_t length)
     return result;
 }
 int PeerSPI2_Receive(void) { return arm(NULL,0U); }
-int PeerSPI2_Listen(const uint8_t reply[43])
+int PeerSPI2_Listen(const uint8_t reply[BOOT_BYTES])
 {
     int result;
     listen_reply=reply; result=arm(NULL,0U); listen_reply=NULL;
@@ -126,7 +126,7 @@ void PeerSPI2_CSIRQ(void)
     }
     g_peer_spi2.received=received;
     if ((g_peer_spi2.transmitting && received != g_peer_spi2.expected) ||
-        (!g_peer_spi2.transmitting && (received<19U || received>71U))) { fault(PEER_SPI2_LENGTH); return; }
+        (!g_peer_spi2.transmitting && (received<19U || received>WIRE_P2_COMPACT_MAX_BYTES))) { fault(PEER_SPI2_LENGTH); return; }
     stop_bus();
     g_peer_spi2.state=PEER_SPI2_DONE;
 }

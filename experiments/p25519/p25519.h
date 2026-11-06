@@ -2,8 +2,8 @@
 #define EXPERIMENT_P25519_H
 #include <stdint.h>
 
-typedef struct { uint32_t word[8]; } P255;
-typedef struct { uint32_t word[17]; } P255Accumulator;
+typedef struct { uint32_t limb[8]; } P255;
+typedef struct { uint32_t limb[17]; } P255Accumulator;
 
 extern const P255 p255_modulus;
 int p255_decode(P255 *out, const uint8_t in[32]);

@@ -15,15 +15,15 @@ int client_dealer_begin(ClientDealer *job,const DealerSeed seeds[2],uint64_t ste
 }
 static int masks(ClientDealer *job)
 {
-    uint8_t raw[64],be[16]; FieldElement value,half; unsigned i,j;
+    uint8_t raw[64],be[FIELD_BYTES]; FieldElement value,half; unsigned i,j;
     if (job->random(job->random_context,raw,sizeof(raw))!=0) { return fail(job); }
     for (i=0U;i<8U;++i) {
         unsigned length=(i&1U)?2U:14U,offset=(i/2U)*16U+((i&1U)?14U:0U);
         memset(be,0,sizeof(be));
-        for (j=0U;j<length;++j) { be[15U-j]=raw[offset+j]; }
-        be[16U-length]&=(uint8_t)((i&1U)?0xffU:0x1fU);
+        for (j=0U;j<length;++j) { be[FIELD_BYTES-1U-j]=raw[offset+j]; }
+        be[FIELD_BYTES-length]&=(uint8_t)((i&1U)?0xffU:0x1fU);
         if (field_from_bytes_be(&value,be)!=0) { wipe(raw,sizeof(raw)); return fail(job); }
-        memset(be,0,sizeof(be)); be[16U-length]=(uint8_t)((i&1U)?0x80U:0x10U);
+        memset(be,0,sizeof(be)); be[FIELD_BYTES-length]=(uint8_t)((i&1U)?0x80U:0x10U);
         (void)field_from_bytes_be(&half,be);
         (void)field_sub(&value,&value,&half);
         (void)field_sub(&job->correction.masks[i/2U][i&1U],&value,&job->correction.masks[i/2U][i&1U]);

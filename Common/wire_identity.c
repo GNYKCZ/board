@@ -160,7 +160,7 @@ int wire_context_digest_role(uint8_t out[32], const char *run, const char *sessi
     init(&sha);
     text_bytes(&sha,"secure-control.seeded-material.v1");
     put(&sha,0);
-    text_bytes(&sha,"[\"sc-m127-chacha20-v1\",");
+    text_bytes(&sha,"[\"sc-p25519-chacha20-v1\",");
     json_string(&sha,run);
     put(&sha,',');
     json_string(&sha,session);
@@ -168,7 +168,7 @@ int wire_context_digest_role(uint8_t out[32], const char *run, const char *sessi
     json_string(&sha,epoch);
     put(&sha,',');
     put(&sha,(uint8_t)('0'+party));
-    text_bytes(&sha,",\"170141183460469231731687303715884105727\",[4,2,1],"
+    text_bytes(&sha,",\"57896044618658097711785492504343953926634992332820282019728792003956564819949\",[4,2,1],"
                     "[16,16,16,16,16,16,32,16,32,32],64]");
     finish(&sha,out);
     return 0;
@@ -201,7 +201,7 @@ int wire_seeded_measurement_binding(uint8_t out[32], const uint8_t minimal_bindi
 
 int wire_p2_compact_binding(uint8_t out[32], const uint8_t minimal_binding[32])
 {
-    return measurement_binding(out, minimal_binding, "p2-i2c-compact71-v1");
+    return measurement_binding(out, minimal_binding, "p2-spi2-compact123-v1");
 }
 
 static void clear_secret(volatile uint8_t *data, size_t length)

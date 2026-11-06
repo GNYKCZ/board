@@ -1,4 +1,4 @@
-/* Last modified: 2026-11-06 12:01 +08:00. Report P25519 cycle probe results on USART1. */
+/* Last modified: 2026-11-06 12:58 +08:00. P25519 three-board public replay. */
 #include "board.h"
 #include "oled.h"
 #include "field.h"

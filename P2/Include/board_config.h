@@ -16,7 +16,7 @@
 #define BOARD_OLED_DC_PORT            GPIOA
 #define BOARD_OLED_DC_PIN             GPIO_Pin_1
 #define BOARD_DMA_BUFFER_SIZE         64U
-#define BOARD_SPI_BUFFER_SIZE         576U
+#define BOARD_SPI_BUFFER_SIZE         1100U
 #define BOARD_CLIENT_RX_BUFFER_SIZE   72U /* 71-byte compact frame plus overflow detection byte */
 #define BOARD_EXPECTED_HCLK           72000000UL
 #define BOARD_SPI_PRESCALER           SPI_BaudRatePrescaler_32 /* SPI1 master rate selected by P1: 2.25 MHz */
