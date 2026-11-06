@@ -1,0 +1,48 @@
+#ifndef GATEWAY_CONFIG_H
+#define GATEWAY_CONFIG_H
+
+/* Set a test to 0 (or comment out its definition) to stop it at startup. */
+#define GW_TEST_PUBLIC_REPLAY 0
+#define GW_TEST_DEALER        0
+#define GW_TEST_UART          0
+#define GW_ENABLE_USART1_DEBUG 1
+#define GW_ENABLE_AUTO_PROGRESS 1 /* Set 0 for manual d/D only; S stays enabled. */
+#define GW_TEST_THREE_BOARD    1
+
+#ifndef GW_TEST_PUBLIC_REPLAY
+#define GW_TEST_PUBLIC_REPLAY 0
+#endif
+#ifndef GW_TEST_DEALER
+#define GW_TEST_DEALER 0
+#endif
+#ifndef GW_TEST_UART
+#define GW_TEST_UART 0
+#endif
+#ifndef GW_ENABLE_USART1_DEBUG
+#define GW_ENABLE_USART1_DEBUG 0
+#endif
+#ifndef GW_TEST_THREE_BOARD
+#define GW_TEST_THREE_BOARD 0
+#endif
+
+#define GW_USART2_BAUD       250000U
+#define GW_USART1_DEBUG_BAUD 115200U
+#define GW_UART_TIMEOUT_MS   500U
+#define GW_UART_STARTUP_MS   1000U
+#define GW_PUBLIC_PERIOD_MS 25U
+#define GW_PUBLIC_STEPS     24U
+#define GW_SPI2_HZ          2250000U
+#define GW_P2_READY_PIN_NUMBER 8U /* GPIOA: 8 default; 0 keeps the previous wiring. */
+#define GW_SPI2_CS_SETUP_US 2U
+#define GW_LINK_TIMEOUT_MS 500U
+#define GW_BOOT_TIMEOUT_MS 30000U
+#define GW_TEST_PERIOD_MS 25U
+#define GW_TEST_ROUND_BUDGET_MS 500U /* Functional first run, not real-time acceptance. */
+
+#if GW_TEST_UART && (GW_TEST_PUBLIC_REPLAY || GW_TEST_DEALER)
+#error Run the hardware UART test separately from numerical self-tests
+#endif
+#if GW_TEST_THREE_BOARD && (GW_TEST_PUBLIC_REPLAY || GW_TEST_DEALER || GW_TEST_UART)
+#error Three-board test uses the normal business flow; disable other startup tests
+#endif
+#endif

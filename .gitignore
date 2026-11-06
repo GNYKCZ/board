@@ -1,0 +1,6 @@
+**/Build/
+**/BuildTest/
+**/Listings/
+**/*.uvguix.*
+**/*.uvoptx
+__pycache__/

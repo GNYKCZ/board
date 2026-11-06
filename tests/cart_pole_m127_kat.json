@@ -1,0 +1,361 @@
+{
+  "period_us": 25000,
+  "modulus": "170141183460469231731687303715884105727",
+  "ell": 16,
+  "security_parameter": 64,
+  "dimensions": [
+    4,
+    2,
+    1
+  ],
+  "matrix_be_hex": "00000000000000000000000000006948000000000000000000000000000006dd000000000000000000000000000001177fffffffffffffffffffffffffffff56000000000000000000000000000097187ffffffffffffffffffffffffffffb7c7ffffffffffffffffffffffffffcb9c4000000000000000000000000000125237fffffffffffffffffffffffffff15407fffffffffffffffffffffffffffcb66000000000000000000000000000364317fffffffffffffffffffffffffffd94b000000000000000000000000000008c30000000000000000000000000000012a00000000000000000000000000004d8c000000000000000000000000000004c57ffffffffffffffffffffffffffff82c0000000000000000000000000000abdb0000000000000000000000000000cb1000000000000000000000000000005d157ffffffffffffffffffffffffff8b29600000000000000000000000000007e217fffffffffffffffffffffffffff800700000000000000000000000000053d3e0000000000000000000000000002942f00000000000000000000000000034bec7fffffffffffffffffffffffffe6fd5b7ffffffffffffffffffffffffffb744a0000000000000000000000000000000000000000000000000000000000000000",
+  "initial_state_q16": [
+    0,
+    0,
+    512,
+    0
+  ],
+  "controller_sha256": "ff0e4265ced367bf2e29d17979dddb4fad32e3e46bad3d16e9181a15cb978cde",
+  "measurements_q16": [
+    [
+      -93,
+      -68
+    ],
+    [
+      -62,
+      -51
+    ],
+    [
+      -31,
+      -34
+    ],
+    [
+      0,
+      -17
+    ],
+    [
+      31,
+      0
+    ],
+    [
+      62,
+      17
+    ],
+    [
+      93,
+      34
+    ],
+    [
+      -93,
+      51
+    ],
+    [
+      -62,
+      68
+    ],
+    [
+      -31,
+      -68
+    ],
+    [
+      0,
+      -51
+    ],
+    [
+      31,
+      -34
+    ],
+    [
+      62,
+      -17
+    ],
+    [
+      93,
+      0
+    ],
+    [
+      -93,
+      17
+    ],
+    [
+      -62,
+      34
+    ],
+    [
+      -31,
+      51
+    ],
+    [
+      0,
+      68
+    ],
+    [
+      31,
+      -68
+    ],
+    [
+      62,
+      -51
+    ],
+    [
+      93,
+      -34
+    ],
+    [
+      -93,
+      -17
+    ],
+    [
+      -62,
+      0
+    ],
+    [
+      -31,
+      17
+    ]
+  ],
+  "first_step": 4294967296,
+  "rounds": [
+    {
+      "step": 4294967296,
+      "state_be_hex": [
+        "7fffffffffffffffffffffffffffffcc",
+        "7ffffffffffffffffffffffffffffcf9",
+        "00000000000000000000000000000070",
+        "7ffffffffffffffffffffffffffff02e"
+      ],
+      "output_be_hex": "7fffffffffffffffffffffffcdfab7ff"
+    },
+    {
+      "step": 4294967297,
+      "state_be_hex": [
+        "7fffffffffffffffffffffffffffffbd",
+        "7fffffffffffffffffffffffffffff3e",
+        "7fffffffffffffffffffffffffffffaf",
+        "7ffffffffffffffffffffffffffff2d4"
+      ],
+      "output_be_hex": "00000000000000000000000032797120"
+    },
+    {
+      "step": 4294967298,
+      "state_be_hex": [
+        "7fffffffffffffffffffffffffffffd5",
+        "00000000000000000000000000000295",
+        "7fffffffffffffffffffffffffffff8f",
+        "7ffffffffffffffffffffffffffffaad"
+      ],
+      "output_be_hex": "00000000000000000000000040860a9d"
+    },
+    {
+      "step": 4294967299,
+      "state_be_hex": [
+        "00000000000000000000000000000004",
+        "00000000000000000000000000000500",
+        "7fffffffffffffffffffffffffffffba",
+        "00000000000000000000000000000108"
+      ],
+      "output_be_hex": "0000000000000000000000002b372960"
+    },
+    {
+      "step": 4294967300,
+      "state_be_hex": [
+        "00000000000000000000000000000035",
+        "0000000000000000000000000000061f",
+        "7ffffffffffffffffffffffffffffff4",
+        "0000000000000000000000000000043f"
+      ],
+      "output_be_hex": "00000000000000000000000012939048"
+    },
+    {
+      "step": 4294967301,
+      "state_be_hex": [
+        "00000000000000000000000000000061",
+        "0000000000000000000000000000064f",
+        "00000000000000000000000000000024",
+        "00000000000000000000000000000506"
+      ],
+      "output_be_hex": "000000000000000000000000027c4ed0"
+    },
+    {
+      "step": 4294967302,
+      "state_be_hex": [
+        "00000000000000000000000000000086",
+        "00000000000000000000000000000609",
+        "00000000000000000000000000000042",
+        "0000000000000000000000000000048f"
+      ],
+      "output_be_hex": "7ffffffffffffffffffffffffb6bed54"
+    },
+    {
+      "step": 4294967303,
+      "state_be_hex": [
+        "00000000000000000000000000000026",
+        "000000000000000000000000000002c3",
+        "0000000000000000000000000000005b",
+        "00000000000000000000000000000433"
+      ],
+      "output_be_hex": "7ffffffffffffffffffffffffa133782"
+    },
+    {
+      "step": 4294967304,
+      "state_be_hex": [
+        "7ffffffffffffffffffffffffffffff9",
+        "000000000000000000000000000000a0",
+        "00000000000000000000000000000064",
+        "0000000000000000000000000000021b"
+      ],
+      "output_be_hex": "7fffffffffffffffffffffffed821262"
+    },
+    {
+      "step": 4294967305,
+      "state_be_hex": [
+        "7fffffffffffffffffffffffffffffef",
+        "7fffffffffffffffffffffffffffffa1",
+        "7ffffffffffffffffffffffffffffffb",
+        "7ffffffffffffffffffffffffffffd0f"
+      ],
+      "output_be_hex": "7fffffffffffffffffffffffeea8cc3e"
+    },
+    {
+      "step": 4294967306,
+      "state_be_hex": [
+        "7ffffffffffffffffffffffffffffff9",
+        "0000000000000000000000000000006f",
+        "7fffffffffffffffffffffffffffffcd",
+        "7ffffffffffffffffffffffffffffd70"
+      ],
+      "output_be_hex": "0000000000000000000000000c5f4aa8"
+    },
+    {
+      "step": 4294967307,
+      "state_be_hex": [
+        "00000000000000000000000000000015",
+        "000000000000000000000000000001b5",
+        "7fffffffffffffffffffffffffffffcd",
+        "7fffffffffffffffffffffffffffff8c"
+      ],
+      "output_be_hex": "00000000000000000000000011e26a5d"
+    },
+    {
+      "step": 4294967308,
+      "state_be_hex": [
+        "0000000000000000000000000000003a",
+        "000000000000000000000000000002ca",
+        "7fffffffffffffffffffffffffffffe3",
+        "0000000000000000000000000000016c"
+      ],
+      "output_be_hex": "0000000000000000000000000cc4080e"
+    },
+    {
+      "step": 4294967309,
+      "state_be_hex": [
+        "00000000000000000000000000000061",
+        "0000000000000000000000000000037e",
+        "00000000000000000000000000000000",
+        "00000000000000000000000000000282"
+      ],
+      "output_be_hex": "000000000000000000000000060cf772"
+    },
+    {
+      "step": 4294967310,
+      "state_be_hex": [
+        "00000000000000000000000000000007",
+        "00000000000000000000000000000100",
+        "00000000000000000000000000000021",
+        "00000000000000000000000000000356"
+      ],
+      "output_be_hex": "0000000000000000000000000116ec0d"
+    },
+    {
+      "step": 4294967311,
+      "state_be_hex": [
+        "7fffffffffffffffffffffffffffffe1",
+        "7fffffffffffffffffffffffffffff68",
+        "00000000000000000000000000000034",
+        "000000000000000000000000000001e7"
+      ],
+      "output_be_hex": "7ffffffffffffffffffffffff0fa9456"
+    },
+    {
+      "step": 4294967312,
+      "state_be_hex": [
+        "7fffffffffffffffffffffffffffffda",
+        "7ffffffffffffffffffffffffffffeb0",
+        "0000000000000000000000000000003a",
+        "00000000000000000000000000000040"
+      ],
+      "output_be_hex": "7ffffffffffffffffffffffff0068ba6"
+    },
+    {
+      "step": 4294967313,
+      "state_be_hex": [
+        "7fffffffffffffffffffffffffffffe6",
+        "7ffffffffffffffffffffffffffffeac",
+        "0000000000000000000000000000003e",
+        "7fffffffffffffffffffffffffffff45"
+      ],
+      "output_be_hex": "7ffffffffffffffffffffffff482b4f8"
+    },
+    {
+      "step": 4294967314,
+      "state_be_hex": [
+        "00000000000000000000000000000001",
+        "7fffffffffffffffffffffffffffff2d",
+        "7fffffffffffffffffffffffffffffde",
+        "7ffffffffffffffffffffffffffffbdc"
+      ],
+      "output_be_hex": "7ffffffffffffffffffffffff8a0dbae"
+    },
+    {
+      "step": 4294967315,
+      "state_be_hex": [
+        "00000000000000000000000000000023",
+        "000000000000000000000000000000de",
+        "7fffffffffffffffffffffffffffffbc",
+        "7ffffffffffffffffffffffffffffd71"
+      ],
+      "output_be_hex": "0000000000000000000000001355917a"
+    },
+    {
+      "step": 4294967316,
+      "state_be_hex": [
+        "0000000000000000000000000000004d",
+        "00000000000000000000000000000290",
+        "7fffffffffffffffffffffffffffffc7",
+        "00000000000000000000000000000033"
+      ],
+      "output_be_hex": "000000000000000000000000155eb267"
+    },
+    {
+      "step": 4294967317,
+      "state_be_hex": [
+        "7ffffffffffffffffffffffffffffff9",
+        "000000000000000000000000000000e3",
+        "7fffffffffffffffffffffffffffffec",
+        "000000000000000000000000000002b3"
+      ],
+      "output_be_hex": "0000000000000000000000000dc9ddb4"
+    },
+    {
+      "step": 4294967318,
+      "state_be_hex": [
+        "7fffffffffffffffffffffffffffffdc",
+        "7fffffffffffffffffffffffffffffc8",
+        "0000000000000000000000000000000a",
+        "0000000000000000000000000000024c"
+      ],
+      "output_be_hex": "7ffffffffffffffffffffffff872f1c6"
+    },
+    {
+      "step": 4294967319,
+      "state_be_hex": [
+        "7fffffffffffffffffffffffffffffdb",
+        "7fffffffffffffffffffffffffffff45",
+        "00000000000000000000000000000019",
+        "00000000000000000000000000000111"
+      ],
+      "output_be_hex": "7ffffffffffffffffffffffff3856fba"
+    }
+  ],
+  "material_profile": "54dea7d3764f6f5d616534fe31d49a1db5676288a684cf846e483160e46e7465"
+}
