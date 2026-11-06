@@ -9,7 +9,15 @@ Set-Location E:\secure\board-p25519
 & E:\secure\secure_pid_hvac\.venv\Scripts\python.exe -X utf8 tests/check_peer_build.py --p25519-cycle-bench
 ```
 
-该命令输出 `tests/Build/p25519/board-probe/P2/P2.axf`。调试运行后，在 `p255_bench_run` 返回处暂停并读取 `p255_cycle_report`，用计数除以 72 得到微秒。探针模式不会进入正常 peer 业务。删除该宏再 Rebuild 即恢复默认 M127 程序。默认 ARM 链接检查确认探针符号已剔除。
+该命令输出 `tests/Build/p25519/board-probe/P2/P2.axf`。也可通过 USART1 查看实测周期，无需调试器。使用 3.3 V USB-TTL，P2 PA9 TX 接适配器 RX，PA10 RX 接适配器 TX，并共地。终端设置为 115200、8N1、无流控。上电自动回报，发送单字符 `?` 重读结果，发送 `R` 重新计时。串口格式化和发送都在计时结束之后执行。
+
+```text
+P25519 OK core_hz=<Hz> prefix50=<cycles> dealer30=<cycles> suffix10=<cycles> scale8=<cycles>
+```
+
+失败行使用 `ERR BOARD_INIT code=<decimal>`、`ERR SELF_CHECK` 或 `ERR DWT_UNAVAILABLE`。BOARD_INIT 的数值是 P2 板初始化返回的错误位图。SELF_CHECK 覆盖缩放往返和十项极值融合乘累加。DWT_UNAVAILABLE 表示周期计数器没有推进。亦可在调试器中读取 `p255_cycle_report`。将周期乘以 1,000,000 再除以 core_hz 得到微秒。
+
+探针模式只执行 P2 单板算术。删除该宏再 Rebuild 即恢复默认 M127 程序。默认 ARM 链接检查确认探针符号已剔除。
 
 当前阶段覆盖 P2 上的域内核计时入口。G、P1、P2 的 255 位线格式和材料流仍待同步接入。三板实验要在整板链接、同轮数值和时序验证之后再与 2.25 MHz M127 基线比较。
 

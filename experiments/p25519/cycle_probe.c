@@ -1,9 +1,5 @@
 #include "p25519.h"
-
-typedef struct {
-    uint32_t available, self_check;
-    uint32_t prefix50, dealer30, suffix10, scale8;
-} P255CycleReport;
+#include "cycle_probe.h"
 
 volatile P255CycleReport p255_cycle_report;
 static volatile uint32_t cycle_sink;
@@ -24,8 +20,7 @@ static uint32_t dot_cycles(const P255 *x, const P255 *y, unsigned terms)
     return elapsed;
 }
 
-/* Call once from a board-side debugger harness after configuring the clock.
-   Read p255_cycle_report in the debugger. No production caller is installed. */
+/* Call after configuring the clock. The caller exports the completed report. */
 void p255_bench_run(void)
 {
     volatile uint32_t *demcr=(volatile uint32_t *)0xe000edfcUL;
@@ -35,13 +30,23 @@ void p255_bench_run(void)
     unsigned i;
     uint32_t start;
     p255_cycle_report.available=0;
+    p255_cycle_report.self_check=0;
+    p255_cycle_report.prefix50=p255_cycle_report.dealer30=0;
+    p255_cycle_report.suffix10=p255_cycle_report.scale8=0;
     x.word[0]--;
     p255_scale(&y,&x);
     p255_unscale(&z,&y);
-    p255_cycle_report.self_check=1;
     for (i=0;i<8;++i) {
-        if (x.word[i]!=z.word[i]) { p255_cycle_report.self_check=0; return; }
+        if (x.word[i]!=z.word[i]) { return; }
     }
+    {
+        P255Accumulator acc={{0}};
+        for (i=0;i<10;++i) { p255_acc_add(&acc,&x,&x); }
+        p255_acc_finish(&z,&acc);
+        if (z.word[0]!=10U) { return; }
+        for (i=1;i<8;++i) { if (z.word[i]!=0U) { return; } }
+    }
+    p255_cycle_report.self_check=1;
     *demcr|=1UL<<24;
     *ctrl|=1U;
     start=*counter;
