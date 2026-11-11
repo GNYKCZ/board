@@ -5,7 +5,7 @@
 
 volatile PeerSpi2Diagnostics g_peer_spi2;
 #if !BOARD_ROLE_P1
-static uint8_t rx[WIRE_P2_COMPACT_MAX_BYTES+1U], tx[WIRE_P2_COMPACT_MAX_BYTES+1U];
+static uint8_t rx[WIRE_P2_TRANSFER_MAX_BYTES+1U], tx[WIRE_P2_TRANSFER_MAX_BYTES+1U];
 static unsigned capacity;
 static const uint8_t *listen_reply;
 static void stop_bus(void)
@@ -51,7 +51,7 @@ static int arm(const uint8_t *bytes, size_t length)
     int result = -1;
     __disable_irq();
     if (g_peer_spi2.state == PEER_SPI2_IDLE && !g_peer_spi2.error &&
-        (GPIOB->IDR & GPIO_Pin_12) && length <= WIRE_P2_COMPACT_MAX_BYTES && (bytes == NULL || length >= 19U)) {
+        (GPIOB->IDR & GPIO_Pin_12) && length <= WIRE_P2_TRANSFER_MAX_BYTES && (bytes == NULL || length >= 19U)) {
         stop_bus(); (void)SPI2->DR; (void)SPI2->SR;
         memset(tx,0,sizeof(tx));
         if (bytes == NULL && listen_reply != NULL) { memcpy(tx,listen_reply,BOOT_BYTES); }
@@ -126,7 +126,7 @@ void PeerSPI2_CSIRQ(void)
     }
     g_peer_spi2.received=received;
     if ((g_peer_spi2.transmitting && received != g_peer_spi2.expected) ||
-        (!g_peer_spi2.transmitting && (received<19U || received>WIRE_P2_COMPACT_MAX_BYTES))) { fault(PEER_SPI2_LENGTH); return; }
+        (!g_peer_spi2.transmitting && (received<19U || received>WIRE_P2_TRANSFER_MAX_BYTES))) { fault(PEER_SPI2_LENGTH); return; }
     stop_bus();
     g_peer_spi2.state=PEER_SPI2_DONE;
 }
@@ -134,14 +134,14 @@ void PeerSPI2_RxIRQ(void)
 {
     uint32_t flags=DMA1->ISR;
     if ((flags & DMA_ISR_TEIF4) && g_peer_spi2.state != PEER_SPI2_IDLE) { fault(PEER_SPI2_DMA); return; }
-    DMA1->IFCR=DMA_IFCR_CGIF4;
+    DMA1->IFCR=flags & (DMA_IFCR_CTCIF4 | DMA_IFCR_CHTIF4 | DMA_IFCR_CTEIF4);
     if ((flags & DMA_ISR_TCIF4) && g_peer_spi2.state==PEER_SPI2_ACTIVE) { fault(PEER_SPI2_LENGTH); }
 }
 void PeerSPI2_TxIRQ(void)
 {
     uint32_t flags=DMA1->ISR;
     if ((flags & DMA_ISR_TEIF5) && g_peer_spi2.state != PEER_SPI2_IDLE) { fault(PEER_SPI2_DMA); return; }
-    DMA1->IFCR=DMA_IFCR_CGIF5;
+    DMA1->IFCR=flags & (DMA_IFCR_CTCIF5 | DMA_IFCR_CHTIF5 | DMA_IFCR_CTEIF5);
 }
 void PeerSPI2_ErrorIRQ(void)
 {

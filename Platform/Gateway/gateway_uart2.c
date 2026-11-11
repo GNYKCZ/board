@@ -127,7 +127,7 @@ int GatewayUart2_Send(const uint8_t *data, uint16_t length)
 void DMA1_Channel6_IRQHandler(void)
 {
     uint32_t flags = DMA1->ISR;
-    DMA1->IFCR = DMA_IFCR_CGIF6;
+    DMA1->IFCR = flags & (DMA_IFCR_CTCIF6 | DMA_IFCR_CHTIF6 | DMA_IFCR_CTEIF6);
     if (flags & DMA_ISR_TEIF6) { fault(GW_UART_DMA); }
     else if ((flags & DMA_ISR_TCIF6) && g_gateway_uart_rx == GW_UART_ACTIVE) {
         stop_dma(DMA1_Channel6);
@@ -139,7 +139,7 @@ void DMA1_Channel6_IRQHandler(void)
 void DMA1_Channel7_IRQHandler(void)
 {
     uint32_t flags = DMA1->ISR;
-    DMA1->IFCR = DMA_IFCR_CGIF7;
+    DMA1->IFCR = flags & (DMA_IFCR_CTCIF7 | DMA_IFCR_CHTIF7 | DMA_IFCR_CTEIF7);
     if (flags & DMA_ISR_TEIF7) { fault(GW_UART_DMA); }
     else if ((flags & DMA_ISR_TCIF7) && g_gateway_uart_tx == GW_UART_ACTIVE) {
         stop_dma(DMA1_Channel7);

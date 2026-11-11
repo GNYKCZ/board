@@ -8,7 +8,7 @@
 #include <string.h>
 
 volatile BoardDiagnostics g_board;
-uint8_t g_spi_rx[1100],g_spi_tx[1100],g_client_rx[80],g_client_tx[80];
+uint8_t g_spi_rx[1100],g_spi_tx[1100],g_client_rx[124],g_client_tx[80];
 volatile TransportLane g_transport[TRANSPORT_LANES];
 volatile PeerSpi2Diagnostics g_peer_spi2;
 volatile enum GatewayUartState g_gateway_uart_rx,g_gateway_uart_tx;
@@ -24,7 +24,7 @@ EXTI_TypeDef exti_one;
 static uint8_t *uart_rx;
 static const uint8_t *uart_tx;
 static unsigned uart_rx_length,uart_tx_length,spi_tx_length,microseconds;
-static uint8_t spi_rx[124],spi_tx[124];
+static uint8_t spi_rx[WIRE_P2_TRANSFER_MAX_BYTES+1U],spi_tx[WIRE_P2_TRANSFER_MAX_BYTES+1U];
 static unsigned poll_tick;
 void host_set_poll_tick(unsigned enabled) { poll_tick=enabled; }
 

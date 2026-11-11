@@ -1,4 +1,5 @@
 #include "board_transport.h"
+#include "../Common/wire.h"
 #include "stm32f10x_exti.h"
 #include <string.h>
 
@@ -383,7 +384,7 @@ void Transport_I2C_Event_IRQHandler(void)
                 if (received >= sizeof(g_client_rx)) { fault(TRANSPORT_CLIENT_RX, TRANSPORT_ERROR_LENGTH); return; }
                 g_client_rx[received++] = (uint8_t)I2C1->DR;
             }
-            if (received < 19U || received > 71U) { fault(TRANSPORT_CLIENT_RX, TRANSPORT_ERROR_LENGTH); return; }
+            if (received < 19U || received > WIRE_P2_COMPACT_MAX_BYTES) { fault(TRANSPORT_CLIENT_RX, TRANSPORT_ERROR_LENGTH); return; }
             g_transport[TRANSPORT_CLIENT_RX].transferred = received;
             g_transport[TRANSPORT_CLIENT_RX].state = TRANSPORT_DONE;
         }

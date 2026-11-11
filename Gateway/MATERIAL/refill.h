@@ -4,7 +4,7 @@
 #include "wire.h"
 
 #define REFILL_SLOTS 4U
-#define REFILL_BYTES (13U * FIELD_BYTES)
+#define REFILL_BYTES (SC_CORRECTION_WORDS * FIELD_BYTES)
 #define REFILL_CHUNK WIRE_P2_COMPACT_CHUNK_BYTES
 typedef struct {
     uint64_t step;

@@ -1,3 +1,4 @@
+/* Last modified: 2026-11-07 15:27:04 UTC+8. */
 #include "hardware_links.h"
 #include "gateway.h"
 #include "session_wire.h"
@@ -6,12 +7,15 @@
 #include "spi2_p2.h"
 #include "gateway_config.h"
 #include "records.h"
+#if THREE_BOARD_IP570_DRIVE
+#include "../HARDWARE/TIME/timebase.h"
+#endif
 #include <string.h>
 
 typedef struct {
     const GatewayLinkRequest *request;
-    uint8_t tx[WIRE_P2_COMPACT_MAX_BYTES], rx[WIRE_P2_COMPACT_MAX_BYTES];
-    uint32_t started;
+    uint8_t tx[WIRE_P2_TRANSFER_MAX_BYTES], rx[WIRE_P2_TRANSFER_MAX_BYTES];
+    uint32_t started, started_cycle;
     unsigned stage;
 } HardwarePending;
 static HardwarePending lanes[GW_PORTS];
@@ -24,16 +28,68 @@ static uint32_t boot_sequence,boot_due,boot_sent,boot_stage_started,boot_healthy
 static unsigned boot_stage,boot_io,boot_done,boot_committed,boot_lost,boot_healthy,boot_check;
 static uint8_t boot_tx[BOOT_BYTES],boot_rx[BOOT_BYTES];
 static BootFrame boot_request;
+#if THREE_BOARD_IP570_DRIVE
+static GatewayBootIssue boot_issue, boot_check_issue, first_ready_loss, boot_retry;
+GatewayBootIssue GatewayLinks_BootIssue(void) { return boot_issue; }
+GatewayBootIssue GatewayLinks_BootRetry(void) { return boot_retry; }
+GatewayBootIssue GatewayLinks_FirstReadyLoss(void) { return first_ready_loss; }
+unsigned GatewayLinks_BootStage(void) { return boot_stage; }
+static void note_boot_issue(const char *event, unsigned port, unsigned state, unsigned error)
+{
+    boot_issue.event=event;
+    boot_issue.stage=boot_stage;
+    boot_issue.port=port+1U;
+    boot_issue.state=state;
+    boot_issue.error=error;
+    if (boot_done && boot_check) { boot_check_issue=boot_issue; }
+}
+static void save_ready_loss(void)
+{
+    if (!first_ready_loss.event) { first_ready_loss=boot_check_issue; }
+}
+static unsigned initial_stage;
+static uint64_t initial_nonce;
+static uint8_t initial_p2[INIT_STATE_BYTES];
+static uint16_t initial_ticks[5], initial_attempts[4];
+void GatewayLinks_InitialTiming(uint16_t ticks[5], uint16_t attempts[4], uint32_t *stage)
+{
+    memcpy(ticks,initial_ticks,sizeof(initial_ticks));
+    memcpy(attempts,initial_attempts,sizeof(initial_attempts));
+    *stage=initial_stage;
+}
+#endif
 static void boot_new_stage(uint32_t now);
 void GatewayLinks_SetBootEpoch(uint32_t boot_id) { boot_epoch_counter=(uint64_t)boot_id<<32; }
-int GatewayLinks_ReadyToRun(void) { return boot_done && boot_healthy && !boot_io && !boot_check && !boot_lost; }
+uint64_t GatewayLinks_BootEpoch(void) { return boot_epoch_counter; }
+int GatewayLinks_ReadyToRun(void) {
+    return boot_done && boot_healthy && !boot_io && !boot_check && !boot_lost
+#if THREE_BOARD_IP570_DRIVE
+        && initial_stage==5U
+#endif
+        ;
+}
 void GatewayLinks_CommitStartup(void) { boot_committed=1U; }
 void GatewayLinks_RequestStart(uint32_t now)
 {
+#if THREE_BOARD_IP570_DRIVE
+    if (initial_stage && initial_stage<5U) { return; }
+#endif
     if (boot_check || boot_io) { return; }
     boot_healthy=0U; boot_check=1U; boot_new_stage(now);
 }
 int GatewayLinks_StartupLost(void) { return boot_lost!=0U; }
+int GatewayLinks_SeedInitial(const uint8_t p2_state[INIT_STATE_BYTES], uint64_t nonce, uint32_t now)
+{
+#if THREE_BOARD_IP570_DRIVE
+    if (!boot_done || !boot_healthy || boot_io || boot_check || boot_lost || initial_stage || !p2_state) { return -1; }
+    memcpy(initial_p2,p2_state,sizeof(initial_p2)); initial_nonce=nonce;
+    initial_ticks[0]=Timebase_Microseconds();
+    initial_stage=1U; boot_healthy=0U; boot_due=boot_stage_started=now;
+    return 0;
+#else
+    (void)p2_state; (void)nonce; (void)now; return -1;
+#endif
+}
 
 static void stop(void *context)
 {
@@ -58,6 +114,11 @@ int GatewayLinks_Configure(const uint8_t full_binding[32], uint64_t first,
     ++boot_epoch_counter;
     if (!boot_epoch_counter) { ++boot_epoch_counter; }
     boot_stage=boot_io=boot_done=boot_committed=boot_lost=boot_healthy=boot_check=0U;
+#if THREE_BOARD_IP570_DRIVE
+    initial_stage=0U;
+    memset(initial_ticks,0,sizeof(initial_ticks));
+    memset(initial_attempts,0,sizeof(initial_attempts));
+#endif
     boot_due=boot_stage_started=boot_healthy_at=0U;
     ++boot_sequence;
     Records_Progress(PROGRESS_CONNECT_P1);
@@ -72,11 +133,18 @@ static int uart_start(HardwarePending *lane, uint32_t now)
         if (GatewayUart2_Init() != 0) { return -1; }
         uart_initialized = 1U;
     }
-    if (request->kind!=GW_IO_INPUT || tx_length!=CLIENT_UART_INPUT_BYTES || rx_length!=CLIENT_UART_RESULT_BYTES) { return -1; }
+    if (request->kind==GW_IO_DRIVE_CORRECTION) {
+#if THREE_BOARD_IP570_STATE3
+        if (tx_length!=0U || rx_length!=CLIENT_DRIVE_CORRECTION_ACK_BYTES) { return -1; }
+#else
+        if (tx_length!=CLIENT_DRIVE_CORRECTION_BYTES || rx_length!=CLIENT_DRIVE_CORRECTION_ACK_BYTES) { return -1; }
+#endif
+    } else if (request->kind!=GW_IO_INPUT ||
+               tx_length!=CLIENT_UART_INPUT_BYTES || rx_length!=CLIENT_UART_RESULT_BYTES) { return -1; }
     memcpy(lane->tx,request->tx,tx_length);
     if (GatewayUart2_Receive(lane->rx, (uint16_t)rx_length) != 0) { return -1; }
-    if (GatewayUart2_Send(lane->tx, (uint16_t)tx_length) != 0) { return -1; }
-    lane->started = now; lane->stage = 1U;
+    if (tx_length && GatewayUart2_Send(lane->tx, (uint16_t)tx_length) != 0) { return -1; }
+    lane->started = now; lane->started_cycle = RuntimeClock_WallCycles(); lane->stage = 1U;
     return 0;
 }
 
@@ -94,12 +162,15 @@ static int spi_start(HardwarePending *lane, uint32_t now)
         case GW_IO_MATERIAL: length = WIRE_P2_COMPACT_MAX_BYTES; break;
         case GW_IO_RESULT: length = WIRE_P2_COMPACT_RESULT_BYTES; break;
         case GW_IO_CREDIT: length = 31U; break;
+#if THREE_BOARD_IP570_STATE3
+        case GW_IO_DRIVE_CORRECTION: length = WIRE_P2_DRIVE_SHARE_BYTES; break;
+#endif
         default: return -1;
         }
         if ((request->tx_length && (request->tx_length != length || request->rx_length)) ||
             (!request->tx_length && request->rx_length != length)) { return -1; }
         if (request->tx_length) { memcpy(lane->tx, request->tx, length); }
-    lane->started = now; lane->stage = 1U;
+    lane->started = now; lane->started_cycle = RuntimeClock_WallCycles(); lane->stage = 1U;
     return SPI2P2_Start(lane->tx, lane->rx, (uint16_t)length, now,
                         GW_LINK_TIMEOUT_MS);
 }
@@ -111,6 +182,9 @@ static void complete(enum GatewayPort port, int success, uint32_t now)
     uint32_t token = request->token;
     size_t length = request->rx_length;
     const uint8_t *data = request->kind == GW_IO_BIND ? binding : lane->rx;
+    if (port == GW_PORT_P2 && request->kind != GW_IO_BIND) {
+        Records_MetricMax(GW_METRIC_SPI2_TRANSACTION, RuntimeClock_WallCycles() - lane->started_cycle);
+    }
     if (!success) {
         Records_LinkFault(port, port == GW_PORT_P1 ? g_gateway_uart_error : g_spi2_p2.error,
                             port == GW_PORT_P2 ? g_spi2_p2.transferred : 0U, now);
@@ -145,11 +219,20 @@ static unsigned boot_target(void)
 {
     static const uint8_t states[10]={BOOT_CONNECTED,BOOT_CONNECTED,BOOT_PEER_WAIT,BOOT_PEER_WAIT,
         BOOT_PEER_OK,BOOT_PEER_OK,BOOT_PREPARING,BOOT_PREPARING,BOOT_PREPARED,BOOT_PREPARED};
-    return boot_done?BOOT_PREPARED:states[boot_stage];
+    return boot_done?
+#if THREE_BOARD_IP570_DRIVE
+        (initial_stage>=4U?BOOT_CONTROL_READY:BOOT_PREPARED):
+#else
+        BOOT_PREPARED:
+#endif
+        states[boot_stage];
 }
 static void boot_new_stage(uint32_t now)
 {
     ++boot_sequence; boot_due=now; boot_stage_started=now; boot_io=0U;
+#if THREE_BOARD_IP570_DRIVE
+    boot_check_issue.event=NULL;
+#endif
 }
 static void boot_drop_io(unsigned port)
 {
@@ -157,10 +240,65 @@ static void boot_drop_io(unsigned port)
     else { SPI2P2_Stop(); spi_initialized=0U; }
     boot_io=0U;
 }
+static uint32_t boot_retry_due(uint32_t now)
+{
+#if THREE_BOARD_IP570_DRIVE
+    if (initial_stage==4U) { return now; }
+#endif
+    return now+250U;
+}
+static void report_boot_retry(const char *cause, unsigned port, unsigned state, unsigned error)
+{
+#if THREE_BOARD_IP570_DRIVE
+    boot_retry=(GatewayBootIssue){cause,boot_stage,port+1U,state,error};
+    Records_Progress(PROGRESS_LINK_RETRY);
+#else
+    (void)cause; (void)port; (void)state; (void)error;
+    Records_Progress(PROGRESS_RETRY);
+#endif
+}
+#if THREE_BOARD_IP570_DRIVE
+static int initial_poll(uint32_t now)
+{
+    unsigned port=initial_stage==3U?0U:1U, i;
+    if (now-boot_stage_started>=500U) { boot_drop_io(port); boot_lost=1U; return 0; }
+    if (!boot_io) {
+        memset(boot_tx,0,sizeof(boot_tx));
+        boot_tx[0]=(uint8_t)(initial_stage==3U?INIT_P1:initial_stage==1U?INIT_P2_LO:INIT_P2_HI);
+        for (i=0;i<8U;++i) { boot_tx[1U+i]=(uint8_t)(boot_epoch_counter>>(56U-8U*i)); }
+        if (port==0U) {
+            for (i=0;i<8U;++i) { boot_tx[9U+i]=(uint8_t)(initial_nonce>>(56U-8U*i)); }
+        } else { memcpy(boot_tx+9U,initial_p2+INIT_PART_BYTES*(initial_stage-1U),INIT_PART_BYTES); }
+        if (client_uart_seal(boot_tx,BOOT_BYTES)!=0) { boot_lost=1; return 0; }
+        memset(boot_rx,0,sizeof(boot_rx));
+        if (port==0U) {
+            if (GatewayUart2_Init()!=0 || GatewayUart2_Receive(boot_rx,BOOT_BYTES)!=0 || GatewayUart2_Send(boot_tx,BOOT_BYTES)!=0) { boot_lost=1; return 0; }
+            uart_initialized=1U;
+        } else {
+            if (SPI2P2_Start(boot_tx,boot_rx,BOOT_BYTES,now,500U)!=0) { return 0; }
+        }
+        ++initial_attempts[initial_stage-1U];
+        boot_io=1U; boot_sent=now;
+    }
+    if (port==1U) { SPI2P2_Poll(now); }
+    if ((port==0U?g_gateway_uart_error!=GW_UART_OK:g_spi2_p2.state==SPI2_FAULT) || now-boot_sent>=500U) {
+        boot_drop_io(port); boot_lost=1U; return 0;
+    }
+    if (port==0U?(g_gateway_uart_rx!=GW_UART_DONE || g_gateway_uart_tx!=GW_UART_DONE):g_spi2_p2.state!=SPI2_DONE) { return 1; }
+    boot_io=0U;
+    if (client_uart_check(boot_rx,BOOT_BYTES)!=0 || boot_rx[0]!=boot_tx[0]+3U || memcmp(boot_rx+1,boot_tx+1,BOOT_BYTES-3U)!=0) { return 1; }
+    initial_ticks[initial_stage]=Timebase_Microseconds();
+    if (++initial_stage==4U) { boot_check=2U; boot_new_stage(now); }
+    return 1;
+}
+#endif
 static int boot_poll(uint32_t now)
 {
     unsigned port,target;
     BootFrame reply;
+#if THREE_BOARD_IP570_DRIVE
+    if (initial_stage && initial_stage<4U) { return initial_poll(now); }
+#endif
     if (boot_done && !boot_check) {
         if (now-boot_healthy_at<500U) { return 0; }
         boot_healthy=0U; boot_check=1U; boot_new_stage(now);
@@ -168,10 +306,19 @@ static int boot_poll(uint32_t now)
     port=boot_port(); target=boot_target();
     if (!boot_stage_started) { boot_stage_started=now; boot_due=now; }
     if (now-boot_stage_started >= (boot_done?3000U:30000U)) {
+#if THREE_BOARD_IP570_DRIVE
+        if (boot_done) {
+            if (!boot_check_issue.event) { note_boot_issue("status_timeout",port,0U,0U); }
+            save_ready_loss();
+        } else if (!boot_issue.event || boot_issue.stage!=boot_stage || boot_issue.port!=port+1U) {
+            note_boot_issue("stage_timeout",port,0U,0U);
+        }
+#endif
         boot_drop_io(port);
         if (boot_done) { boot_lost=1U; return 0; }
+        report_boot_retry("stage_timeout",port,0U,0U);
         ++boot_epoch_counter; boot_stage=0U; boot_new_stage(now);
-        Records_Progress(PROGRESS_RETRY); Records_Progress(PROGRESS_CONNECT_P1);
+        Records_Progress(PROGRESS_CONNECT_P1);
         return 1;
     }
     if (!boot_io) {
@@ -184,51 +331,89 @@ static int boot_poll(uint32_t now)
         if (port==0U) {
             if (GatewayUart2_Init()!=0 || GatewayUart2_Receive(boot_rx,BOOT_BYTES)!=0 ||
                 GatewayUart2_Send(boot_tx,BOOT_BYTES)!=0) {
-                boot_drop_io(port); boot_due=now+250U; return 0;
+                boot_drop_io(port); boot_due=boot_retry_due(now); return 0;
             }
             uart_initialized=1U;
         } else {
             if (!spi_initialized) {
-                if (SPI2P2_Init()!=0) { boot_due=now+250U; return 0; }
+                if (SPI2P2_Init()!=0) { boot_due=boot_retry_due(now); return 0; }
                 spi_initialized=1U;
             }
             g_spi2_p2.synchronized=1U;
             if (SPI2P2_Start(boot_tx,boot_rx,BOOT_BYTES,now,500U)!=0) {
-                boot_drop_io(port); boot_due=now+250U; return 0;
+                boot_drop_io(port); boot_due=boot_retry_due(now); return 0;
             }
+#if THREE_BOARD_IP570_DRIVE
+            if (initial_stage==4U) { ++initial_attempts[3]; }
+#endif
         }
         boot_io=1U; boot_sent=now;
     }
     if (port==1U) { SPI2P2_Poll(now); }
     if (now-boot_sent>=500U || (port==0U?g_gateway_uart_error!=GW_UART_OK:g_spi2_p2.state==SPI2_FAULT)) {
-        boot_drop_io(port); boot_due=now+250U; return 0;
+#if THREE_BOARD_IP570_DRIVE
+        note_boot_issue(now-boot_sent>=500U?"io_timeout":"io_error",port,0U,
+                        port==0U?(unsigned)g_gateway_uart_error:(unsigned)g_spi2_p2.error);
+#endif
+        boot_drop_io(port); boot_due=boot_retry_due(now); return 0;
     }
     if (port==0U ? (g_gateway_uart_rx!=GW_UART_DONE || g_gateway_uart_tx!=GW_UART_DONE) :
                   g_spi2_p2.state!=SPI2_DONE) {
         return port==1U && (g_spi2_p2.state==SPI2_SELECTED || g_spi2_p2.needs_poll);
     }
-    boot_io=0U; boot_due=now+250U;
-    if (boot_decode(&reply,boot_rx,BOOT_BYTES,1U,port+1U,fingerprints[port])!=0 ||
-        reply.sequence!=boot_sequence || reply.command!=boot_request.command) { return 1; }
+    boot_io=0U; boot_due=boot_retry_due(now);
+    if (boot_decode(&reply,boot_rx,BOOT_BYTES,1U,port+1U,fingerprints[port])!=0) {
+#if THREE_BOARD_IP570_DRIVE
+        if (client_uart_check(boot_rx,BOOT_BYTES)!=0) {
+            note_boot_issue("bad_crc",port,0U,0U);
+        } else if (boot_rx[0]==BOOT_RESPONSE && boot_rx[3]==port+1U &&
+                   memcmp(boot_rx+16U,fingerprints[port],16U)!=0) {
+            note_boot_issue("fingerprint",port,boot_rx[32],boot_rx[33]);
+        } else {
+            note_boot_issue("invalid_header",port,boot_rx[0],boot_rx[1]);
+        }
+#endif
+        return 1;
+    }
+    if (reply.sequence!=boot_sequence || reply.command!=boot_request.command) { return 1; }
     if (boot_request.command==BOOT_CONNECT && reply.epoch>=boot_epoch_counter &&
         (reply.epoch!=boot_epoch_counter || reply.state>BOOT_CONNECTED)) {
         /* Backup power may also have been removed from G alone. Negotiate past
          * the generation still held by a powered peer; never accept old READY. */
+#if THREE_BOARD_IP570_DRIVE
+        note_boot_issue("resync_epoch",port,reply.state,reply.error);
+#endif
         if (reply.epoch==UINT64_MAX) { boot_lost=1U; return 0; }
+        report_boot_retry("resync_epoch",port,reply.state,reply.error);
         boot_epoch_counter=reply.epoch+1U; boot_stage=0U; boot_new_stage(now);
-        Records_Progress(PROGRESS_RETRY); return 1;
+        return 1;
     }
     if (reply.epoch!=boot_epoch_counter) { return 1; }
     if (reply.state<target || reply.error) {
         if ((reply.state==BOOT_WAIT || reply.error) && boot_request.command!=BOOT_CONNECT) {
+#if THREE_BOARD_IP570_DRIVE
+            note_boot_issue("peer_rejected",port,reply.state,reply.error);
+            if (boot_done) { save_ready_loss(); }
+#endif
             if (boot_done) { boot_lost=1U; }
-            else { ++boot_epoch_counter; boot_stage=0U; boot_new_stage(now); Records_Progress(PROGRESS_RETRY); }
+            else {
+                report_boot_retry("peer_rejected",port,reply.state,reply.error);
+                ++boot_epoch_counter; boot_stage=0U; boot_new_stage(now);
+            }
         }
         return 1;
     }
     if (boot_done) {
         if (boot_check==1U) { boot_check=2U; boot_new_stage(now); }
-        else { boot_check=0U; boot_healthy=1U; boot_healthy_at=now; }
+        else {
+            boot_check=0U; boot_healthy=1U; boot_healthy_at=now;
+#if THREE_BOARD_IP570_DRIVE
+            if (initial_stage==4U) {
+                initial_ticks[4]=Timebase_Microseconds();
+                initial_stage=5U;
+            }
+#endif
+        }
         return 1;
     }
     ++boot_stage;
@@ -277,7 +462,8 @@ static int poll(void *context, uint32_t now)
         }
         if (port == GW_PORT_P1) {
             if (g_gateway_uart_error != GW_UART_OK) { complete(GW_PORT_P1, 0, now); return 0; }
-            if (g_gateway_uart_rx == GW_UART_DONE && g_gateway_uart_tx == GW_UART_DONE) {
+            if (g_gateway_uart_rx == GW_UART_DONE &&
+                (!lane->request->tx_length || g_gateway_uart_tx == GW_UART_DONE)) {
                 complete(GW_PORT_P1,1,now); work=1;
             }
         } else {

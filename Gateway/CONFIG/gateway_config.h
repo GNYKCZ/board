@@ -1,6 +1,35 @@
 #ifndef GATEWAY_CONFIG_H
 #define GATEWAY_CONFIG_H
 
+#ifndef GW_ENABLE_MOTOR_SPI
+#define GW_ENABLE_MOTOR_SPI 0
+#endif
+
+#ifndef GW_POSITION_INTEGRAL
+#define GW_POSITION_INTEGRAL 0
+#endif
+#if GW_POSITION_INTEGRAL && (!GW_ENABLE_MOTOR_SPI || !THREE_BOARD_IP570_STATE3)
+#error Position integral requires the three-state motor gateway
+#endif
+#if GW_POSITION_INTEGRAL && THREE_BOARD_IP570_QX38000
+#error The Qx=38000 trial excludes position integral trim
+#endif
+
+/* G-side dead-zone supplement for the steady position offset. It adds no
+ * state, matrix word, share or wire byte; see MOTOR/dz_trim.h. */
+#ifndef GW_DEADZONE_TRIM
+#define GW_DEADZONE_TRIM 0
+#endif
+#if GW_DEADZONE_TRIM && (!GW_ENABLE_MOTOR_SPI || !THREE_BOARD_IP570_STATE3)
+#error The dead-zone supplement requires the three-state motor gateway
+#endif
+#if GW_DEADZONE_TRIM && GW_POSITION_INTEGRAL
+#error The dead-zone supplement replaces the local position integral
+#endif
+#if GW_DEADZONE_TRIM && THREE_BOARD_IP570_QX38000
+#error The Qx=38000 trial excludes the dead-zone supplement
+#endif
+
 /* Set a test to 0 (or comment out its definition) to stop it at startup. */
 #define GW_TEST_PUBLIC_REPLAY 0
 #define GW_TEST_DEALER        0
@@ -25,7 +54,11 @@
 #define GW_TEST_THREE_BOARD 0
 #endif
 
+#if defined(THREE_BOARD_IP570_STATE3) && THREE_BOARD_IP570_STATE3
+#define GW_USART2_BAUD       500000U
+#else
 #define GW_USART2_BAUD       250000U
+#endif
 #define GW_USART1_DEBUG_BAUD 115200U
 #define GW_UART_TIMEOUT_MS   500U
 #define GW_UART_STARTUP_MS   1000U

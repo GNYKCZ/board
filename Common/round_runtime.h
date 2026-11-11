@@ -41,7 +41,7 @@ int runtime_start_cached(RoundRuntime *rt,uint64_t material_step,const FieldElem
 int runtime_input(RoundRuntime *rt, const uint8_t *rx, size_t len,
                   uint8_t *tx, size_t cap, size_t *written);
 /* P2 seeded adapter: already reassembled correction in W, (r,r') order. */
-#define RUNTIME_CORRECTION_WORDS (SC_ROWS + 2U * SC_STATE)
+#define RUNTIME_CORRECTION_WORDS SC_CORRECTION_WORDS
 int runtime_input_p2(RoundRuntime *rt, uint64_t step, const FieldElement values[SC_INPUT],
                      const FieldElement correction[RUNTIME_CORRECTION_WORDS],
                      uint8_t *tx, size_t cap, size_t *written);

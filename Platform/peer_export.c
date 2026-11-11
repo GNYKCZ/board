@@ -19,6 +19,7 @@ void PeerExport_Init(void)
     memcpy(header,"P2DUMP01",8U); header[8]=BOARD_ROLE_P1?1U:2U;
     header[9]=header[10]=0U; header[11]=(uint8_t)(TEST_RECORD_IMAGE_BYTES>>8);
     header[12]=(uint8_t)TEST_RECORD_IMAGE_BYTES;
+    test_records_seal(&g_test_records);
     crc=wire_crc16_ccitt_false(g_test_records.bytes,TEST_RECORD_IMAGE_BYTES);
     position=0U;
 }

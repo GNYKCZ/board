@@ -1,3 +1,4 @@
+/* Last modified: 2026-11-07 22:01:13 UTC+8. */
 #include "gateway.h"
 #include "gateway_config.h"
 #include "board.h"
@@ -13,6 +14,12 @@
 #include "refill.h"
 #include "p1_link.h"
 #include "three_board_test.h"
+#if GW_ENABLE_MOTOR_SPI
+#include "motor_test.h"
+#if THREE_BOARD_IP570_STATE3
+#include "drive_correction_seed.h"
+#endif
+#endif
 #include <string.h>
 
 typedef struct {
@@ -29,10 +36,19 @@ static struct {
     GatewayLinkDriver driver;
     GatewayPending links[GW_PORTS];
     enum GatewayFlow state;
-    uint32_t started, maintenance_started;
+    uint32_t started, maintenance_started, refill_started_cycle, credit_started_cycle;
+    uint32_t p1_received_cycle, dealer_cpu_cycles;
     uint64_t dealer_step, output_step;
     int64_t output;
-    unsigned bound, generating, output_taken, target_stock, prequery;
+    unsigned bound, generating, output_taken, target_stock, prequery, refill_active;
+#if THREE_BOARD_IP570_STATE3
+    uint8_t drive_share[CLIENT_DRIVE_CORRECTION_BYTES];
+    unsigned drive_share_pending;
+#if GW_ENABLE_MOTOR_SPI
+    uint8_t queued_permit[WIRE_P2_COMPACT_OVERHEAD];
+    unsigned permit_queued;
+#endif
+#endif
 } business;
 /* Not reset on session reload, so an old completion cannot match a new request. */
 static uint32_t next_token;
@@ -87,7 +103,12 @@ void Gateway_Init(void)
     g_gateway_records.status = GW_READY;
 #if GW_TEST_THREE_BOARD
     Records_Progress(PROGRESS_INIT);
-    if (ThreeBoardTest_Prepare(g_gateway_ms)!=0) { Records_Fail(4U); Records_Freeze(); return; }
+    #if GW_ENABLE_MOTOR_SPI
+    if (MotorTest_Init(g_gateway_ms)!=0)
+#else
+    if (ThreeBoardTest_Prepare(g_gateway_ms)!=0)
+#endif
+    { Records_Fail(4U); Records_Freeze(); return; }
 #endif
 #if GW_TEST_PUBLIC_REPLAY
     if (client_replay_init(&public_round) != REPLAY_OK) { Records_Fail(10U); return; }
@@ -110,11 +131,19 @@ int Gateway_Poll(void)
     int immediate = 0;
     USART1Debug_Poll();
 #if GW_TEST_THREE_BOARD
+#if GW_ENABLE_MOTOR_SPI
+    (void)MotorTest_Poll(g_gateway_ms);
+#else
     (void)ThreeBoardTest_Poll(g_gateway_ms);
+#endif
 #endif
     dispatch_command(g_gateway_ms);
     if (business.state >= GW_FLOW_BIND && business.state <= GW_FLOW_MAINTENANCE) {
-        return business_poll(g_gateway_ms);
+        int progressed=business_poll(g_gateway_ms);
+#if GW_ENABLE_MOTOR_SPI
+        progressed |= MotorTest_Poll(g_gateway_ms);
+#endif
+        return progressed;
     }
     if (g_gateway_records.status != GW_TESTING) { return 0; }
 #if GW_TEST_PUBLIC_REPLAY
@@ -174,6 +203,15 @@ static void clear_sensitive(void)
     wipe(&business.round, sizeof(business.round));
     wipe(&business.cache, sizeof(business.cache));
     wipe(business.links, sizeof(business.links));
+    business.refill_active = business.generating = business.prequery = business.target_stock = 0U;
+#if THREE_BOARD_IP570_STATE3
+    business.drive_share_pending = 0U;
+    wipe(business.drive_share, sizeof(business.drive_share));
+#if GW_ENABLE_MOTOR_SPI
+    business.permit_queued = 0U;
+    wipe(business.queued_permit, sizeof(business.queued_permit));
+#endif
+#endif
 }
 
 static int business_fail(unsigned reason, uint32_t now)
@@ -271,6 +309,7 @@ int Gateway_LoadSession(const GatewaySessionConfig *config, const GatewayLinkDri
     business.started = now;
     business.target_stock = (unsigned)(config->steps < REFILL_SLOTS ? config->steps : REFILL_SLOTS);
     business.prequery = 1U;
+    business.refill_active = 1U;
     g_gateway_business_records.min_stock = business.target_stock;
     g_gateway_business_records.step = business.round.step;
     g_gateway_records.status = GW_RUNNING;
@@ -306,12 +345,26 @@ int Gateway_SubmitMeasurement(uint64_t step, const int32_t y_q16[2], uint32_t sa
     g_gateway_business_records.step = step;
     g_gateway_business_records.received_mask = 0U;
     business.output_taken = 0U;
+    business.p1_received_cycle = 0U;
     flow(GW_FLOW_ROUND);
-    if (issue(GW_PORT_P1, GW_IO_INPUT, CLIENT_UART_INPUT_BYTES, CLIENT_UART_RESULT_BYTES) != 0 ||
-        issue(GW_PORT_P2, GW_IO_PERMIT, sizeof(frames.p2), 0U) != 0) { return business_fail(GW_BUS_LINK, now); }
+    if (issue(GW_PORT_P1, GW_IO_INPUT, CLIENT_UART_INPUT_BYTES, CLIENT_UART_RESULT_BYTES) != 0) {
+        return business_fail(GW_BUS_LINK, now);
+    }
     request = &business.links[GW_PORT_P1].request;
     memcpy(request->tx, frames.p1, sizeof(frames.p1));
     if (client_uart_seal(request->tx, request->tx_length) != 0) { return business_fail(GW_BUS_LINK, now); }
+#if THREE_BOARD_IP570_STATE3 && GW_ENABLE_MOTOR_SPI
+    if (business.links[GW_PORT_P2].pending) {
+        /* Send the UART input now. SPI2 must finish its current packet,
+         * including the status read if a credit query has already started. */
+        memcpy(business.queued_permit, frames.p2, sizeof(frames.p2));
+        business.permit_queued = 1U;
+        return 0;
+    }
+#endif
+    if (issue(GW_PORT_P2, GW_IO_PERMIT, sizeof(frames.p2), 0U) != 0) {
+        return business_fail(GW_BUS_LINK, now);
+    }
     memcpy(business.links[GW_PORT_P2].request.tx, frames.p2, sizeof(frames.p2));
     return 0;
 }
@@ -341,15 +394,52 @@ int Gateway_ConfirmApplied(uint64_t step, int accepted, uint32_t now)
         return 0;
     }
     business.maintenance_started = now;
-    business.target_stock = business.cache.stock;
-    business.prequery = 0U;
-    if (business.cache.stock <= 2U && business.cache.next_send < business.cache.end) {
-        ++business.target_stock;
-        business.prequery = 1U;
-    }
+    /* The P2-result completion owns this round's refill target and progress.
+     * Applying the output must not restart an in-flight fragment or query. */
     flow(GW_FLOW_MAINTENANCE);
     return 0;
 }
+
+#if THREE_BOARD_IP570_DRIVE && GW_ENABLE_MOTOR_SPI
+int Gateway_ConfirmDriveApplied(uint64_t step, uint64_t epoch, int32_t delta_q16, int32_t r_delta_q16, uint32_t now)
+{
+    if (Gateway_ConfirmApplied(step, 1, now) != 0) { return -1; }
+    if (business.state == GW_FLOW_MAINTENANCE) {
+#if THREE_BOARD_IP570_STATE3
+        if (issue(GW_PORT_P1, GW_IO_DRIVE_CORRECTION, 0U, CLIENT_DRIVE_CORRECTION_ACK_BYTES) != 0 ||
+            client_drive_ack_encode(business.links[GW_PORT_P1].request.tx,
+                                    business.round.step,epoch)!=0) { return business_fail(GW_BUS_LINK, now); }
+        {
+            FieldElement shares[SC_STATE];
+            int32_t correction[4];
+            unsigned i;
+            int status=-1;
+            client_drive_state_correction(delta_q16,r_delta_q16,correction);
+            if (client_drive_masks(shares,drive_correction_seed,epoch,business.round.step)==0) {
+                for (i=0U;i<SC_STATE;++i) {
+                    FieldElement value;
+                    if (field_from_i64(&value,correction[i])!=FIELD_OK ||
+                        field_sub(&shares[i],&value,&shares[i])!=FIELD_OK) { break; }
+                }
+                if (i==SC_STATE) {
+                    status=client_drive_share_encode(business.drive_share,business.round.step,epoch,shares);
+                }
+            }
+            wipe(shares,sizeof(shares));
+            wipe(correction,sizeof(correction));
+            if (status!=0) { return business_fail(GW_BUS_MATERIAL,now); }
+            business.drive_share_pending=1U;
+        }
+#else
+        if (issue(GW_PORT_P1, GW_IO_DRIVE_CORRECTION, CLIENT_DRIVE_CORRECTION_BYTES,
+                  CLIENT_DRIVE_CORRECTION_ACK_BYTES) != 0) { return business_fail(GW_BUS_LINK, now); }
+        client_drive_correction_encode(business.links[GW_PORT_P1].request.tx,
+                                       business.round.step, epoch, delta_q16, r_delta_q16);
+#endif
+    }
+    return 0;
+}
+#endif
 
 static int completed(enum GatewayPort port, uint32_t now)
 {
@@ -374,7 +464,26 @@ static int completed(enum GatewayPort port, uint32_t now)
             client_round_result(&business.round, WIRE_P1, pending->response,
                                 pending->length - 2U, 1, now) != 1) { return business_fail(GW_BUS_RESULT, now); }
         g_gateway_business_records.received_mask |= 1U;
+        business.p1_received_cycle = RuntimeClock_WallCycles();
+        if (business.refill_active) {
+            Records_MetricIncrement(GW_METRIC_P1_DURING_REFILL);
+        }
         Records_TracePeer(0U, now);
+        break;
+    case GW_IO_DRIVE_CORRECTION:
+        if (business.state != GW_FLOW_MAINTENANCE) { return business_fail(GW_BUS_LINK, now); }
+#if THREE_BOARD_IP570_STATE3
+        /* P2 is a write. P1's ACK proves its corrected prefix completed. */
+        if (port == GW_PORT_P1 && memcmp(pending->response, pending->request.tx,
+                                        CLIENT_DRIVE_CORRECTION_ACK_BYTES) != 0) {
+            return business_fail(GW_BUS_LINK, now);
+        }
+#else
+        if (port != GW_PORT_P1 || client_uart_check(pending->response, pending->length) != 0 ||
+            pending->response[0] != CLIENT_DRIVE_CORRECTION_ACK ||
+            memcmp(pending->response + 1U, pending->request.tx + 1U,
+                   CLIENT_DRIVE_CORRECTION_ACK_BYTES - 3U) != 0) { return business_fail(GW_BUS_LINK, now); }
+#endif
         break;
     case GW_IO_PERMIT:
         if (issue(GW_PORT_P2, GW_IO_RESULT, 0U, WIRE_P2_COMPACT_RESULT_BYTES) != 0) {
@@ -390,6 +499,24 @@ static int completed(enum GatewayPort port, uint32_t now)
             if (refill_consume(&business.cache, business.round.step) != 0) { return business_fail(GW_BUS_CREDIT, now); }
             if (business.cache.stock < g_gateway_business_records.min_stock) {
                 g_gateway_business_records.min_stock = business.cache.stock;
+            }
+            /* Normal P2 result consumption initializes maintenance exactly once.
+             * P2 publishes command READY only after its base/slot release. */
+            if (business.round.step + 1U < business.session.end_step) {
+                unsigned target = business.cache.stock;
+                if (business.cache.stock <= 2U && business.cache.next_send < business.cache.end) {
+                    ++target;
+                }
+#if THREE_BOARD_IP570_STATE3 && GW_ENABLE_MOTOR_SPI
+                if (business.refill_active && business.target_stock > target) {
+                    uint64_t remaining = business.cache.end - business.cache.base;
+                    target = remaining < business.target_stock ? (unsigned)remaining : business.target_stock;
+                }
+#endif
+                business.target_stock = target;
+                business.prequery = 0U;
+                business.refill_active = 1U;
+                business.refill_started_cycle = RuntimeClock_WallCycles();
             }
         } else if (issue(GW_PORT_P2, GW_IO_RESULT, 0U, WIRE_P2_COMPACT_RESULT_BYTES) != 0) {
             return business_fail(GW_BUS_LINK, now);
@@ -409,6 +536,7 @@ static int completed(enum GatewayPort port, uint32_t now)
             return business_fail(GW_BUS_CREDIT, now);
         }
         ++g_gateway_business_records.credit_queries;
+        Records_MetricMax(GW_METRIC_CREDIT_ROUND_TRIP, RuntimeClock_WallCycles() - business.credit_started_cycle);
         business.prequery = 0U;
         break;
     }
@@ -418,7 +546,7 @@ static int completed(enum GatewayPort port, uint32_t now)
 static int generate_material(uint32_t now)
 {
     int status;
-    RuntimeCorrection material;
+    uint32_t started_cycle;
     if (!business.generating && business.cache.next_generate < business.cache.end && refill_space(&business.cache)) {
         const DealerSeed seeds[2] = {
             {business.session.dealer_keys[0], business.session.dealer_digests[0]},
@@ -429,14 +557,22 @@ static int generate_material(uint32_t now)
             return business_fail(GW_BUS_MATERIAL, now);
         }
         business.generating = 1U;
+        business.dealer_cpu_cycles = 0U;
     }
     if (!business.generating) { return 0; }
+    started_cycle = RuntimeClock_Cycles();
     status = client_dealer_poll(&business.dealer);
+    {
+        uint32_t elapsed = RuntimeClock_Cycles() - started_cycle;
+        business.dealer_cpu_cycles += elapsed;
+        Records_MetricMax(GW_METRIC_COMPUTE_SLICE, elapsed);
+    }
     if (status < 0) { return business_fail(GW_BUS_MATERIAL, now); }
     if (status == 1) {
-        int stored = client_dealer_take(&business.dealer, &material);
-        if (stored == 0) { stored = refill_store(&business.cache, business.dealer_step, &material); }
-        wipe(&material, sizeof(material));
+        const RuntimeCorrection *material = client_dealer_peek(&business.dealer);
+        int stored = material == NULL ? -1 : refill_store(&business.cache, business.dealer_step, material);
+        client_dealer_clear(&business.dealer);
+        Records_MetricMax(GW_METRIC_DEALER_CPU, business.dealer_cpu_cycles);
         if (stored != 0) {
             return business_fail(GW_BUS_MATERIAL, now);
         }
@@ -451,11 +587,34 @@ static int maintain(uint32_t now)
     GatewayLinkRequest *request;
     MaterialRefill *cache = &business.cache;
     if (business.links[GW_PORT_P2].pending) { return 0; }
+#if THREE_BOARD_IP570_STATE3 && GW_ENABLE_MOTOR_SPI
+    if (business.permit_queued) {
+        if (issue(GW_PORT_P2, GW_IO_PERMIT, sizeof(business.queued_permit), 0U) != 0) {
+            return business_fail(GW_BUS_LINK, now);
+        }
+        memcpy(business.links[GW_PORT_P2].request.tx, business.queued_permit, sizeof(business.queued_permit));
+        business.permit_queued = 0U;
+        return 1;
+    }
+#endif
+#if THREE_BOARD_IP570_STATE3
+    if (business.drive_share_pending) {
+        if (issue(GW_PORT_P2, GW_IO_DRIVE_CORRECTION, CLIENT_DRIVE_CORRECTION_BYTES, 0U)!=0) {
+            return business_fail(GW_BUS_LINK, now);
+        }
+        memcpy(business.links[GW_PORT_P2].request.tx,business.drive_share,sizeof(business.drive_share));
+        wipe(business.drive_share,sizeof(business.drive_share));
+        business.drive_share_pending=0U;
+        return 1;
+    }
+#endif
+    if (!business.refill_active) { return 0; }
     if (business.prequery || cache->provisional) {
         if (issue(GW_PORT_P2, GW_IO_QUERY, WIRE_P2_COMPACT_OVERHEAD, 0U) != 0 ||
             refill_encode_query(cache, business.session.binding, business.links[GW_PORT_P2].request.tx) != 0) {
             return business_fail(GW_BUS_CREDIT, now);
         }
+        business.credit_started_cycle = RuntimeClock_WallCycles();
         return 1;
     }
     if (cache->stock < business.target_stock) {
@@ -465,53 +624,94 @@ static int maintain(uint32_t now)
             return business_fail(GW_BUS_LINK, now);
         }
         request = &business.links[GW_PORT_P2].request;
+        if (cache->fragment == 0U && business.state != GW_FLOW_PRELOAD) {
+            Records_MetricMax(GW_METRIC_REFILL_START, RuntimeClock_WallCycles() - business.refill_started_cycle);
+        }
         request->step = cache->next_send;
         if (refill_encode_fragment(cache, business.session.binding, request->tx) != 0) {
             return business_fail(GW_BUS_MATERIAL, now);
         }
         return 1;
     }
-    if (business.round.prepared) {
-        g_gateway_business_records.prepared_ms = now;
-        Records_TracePrepared(now, cache->stock);
-        flow(GW_FLOW_READY);
-        return 1;
+    business.refill_active = 0U;
+    return 1;
+}
+
+static int next_round_ready(void)
+{
+    const GatewayPending *p2 = &business.links[GW_PORT_P2];
+    if (!business.round.prepared || business.links[GW_PORT_P1].pending) { return 0; }
+#if THREE_BOARD_IP570_STATE3
+    if (business.drive_share_pending) { return 0; }
+#endif
+#if THREE_BOARD_IP570_STATE3 && GW_ENABLE_MOTOR_SPI
+    if (business.state == GW_FLOW_MAINTENANCE) {
+        /* Confirmed stock covers the next absolute step. Future fragments and
+         * credit checks can finish after READY, with permit priority at input. */
+        return business.cache.base == business.round.step && business.cache.stock != 0U &&
+            (!p2->pending || p2->request.kind == GW_IO_MATERIAL ||
+             p2->request.kind == GW_IO_QUERY || p2->request.kind == GW_IO_CREDIT);
     }
-    return 0;
+#endif
+    return (business.state == GW_FLOW_PRELOAD || business.state == GW_FLOW_MAINTENANCE) &&
+        !business.refill_active && !p2->pending;
 }
 
 static int business_poll(uint32_t now)
 {
-    int work;
+    int work = 0;
+    unsigned transition;
     if (expired(now)) { business_fail(GW_BUS_TIMEOUT, now); return 0; }
-    work = business.driver.poll(business.driver.context, now);
-    if (business.state == GW_FLOW_FAULT) { return 0; }
-    if (completed(GW_PORT_P2, now) != 0 || completed(GW_PORT_P1, now) != 0) { return 0; }
-    if (business.state==GW_FLOW_BIND) { return work; }
-    if (business.state == GW_FLOW_ROUND && business.round.received == 3U) {
-        business.output_step = business.round.step;
-        if (client_round_take(&business.round, now, business.session.output_limit_q32, &business.output) != 1) {
-            business_fail(GW_BUS_RESULT, now); return 0;
+    /* Drain a bounded number of event transitions. P1 is always consumed before
+     * P2 maintenance, and publishing never waits for the refill target. */
+    for (transition = 0U; transition < 4U; ++transition) {
+        unsigned completions;
+        work |= business.driver.poll(business.driver.context, now);
+        if (business.state == GW_FLOW_FAULT) { return 0; }
+        completions = (business.links[GW_PORT_P1].pending && business.links[GW_PORT_P1].completed) ||
+                      (business.links[GW_PORT_P2].pending && business.links[GW_PORT_P2].completed);
+        if (completed(GW_PORT_P1, now) != 0 || completed(GW_PORT_P2, now) != 0) { return 0; }
+        if (business.state == GW_FLOW_BIND) { return work; }
+        if (business.state == GW_FLOW_ROUND && business.round.received == 3U) {
+            business.output_step = business.round.step;
+            if (client_round_take(&business.round, now, business.session.output_limit_q32, &business.output) != 1) {
+                business_fail(GW_BUS_RESULT, now); return 0;
+            }
+            g_gateway_business_records.published_step = business.output_step;
+            g_gateway_business_records.result_ms = now;
+#if !THREE_BOARD_IP570_DRIVE || !GW_ENABLE_MOTOR_SPI
+            Records_TraceOutput(business.output, now);
+#endif
+            Records_MetricMax(GW_METRIC_P1_PUBLISH, RuntimeClock_WallCycles() - business.p1_received_cycle);
+            flow(GW_FLOW_APPLY);
+            /* Give the caller its output before any further material CPU slice.
+             * The already initialized refill resumes on the next poll. */
+            return 1;
         }
-        g_gateway_business_records.published_step = business.output_step;
-        g_gateway_business_records.result_ms = now;
-        Records_TraceOutput(business.output, now);
-        flow(GW_FLOW_APPLY);
+        {
+            int status = maintain(now);
+            if (status < 0) { return 0; }
+            work |= status;
+        }
+        if (!completions) { break; }
     }
     if (!business.round.active && !business.round.prepared && business.round.step < business.session.end_step) {
+        uint32_t started_cycle = RuntimeClock_Cycles();
         if (client_round_prepare(&business.round, business.session.measurement_key) != 0) {
             business_fail(GW_BUS_MATERIAL, now); return 0;
         }
+        Records_MetricMax(GW_METRIC_COMPUTE_SLICE, RuntimeClock_Cycles() - started_cycle);
     }
     {
         int generated = generate_material(now);
         if (generated < 0) { return 0; }
         work |= generated;
     }
-    if (business.state == GW_FLOW_PRELOAD || business.state == GW_FLOW_MAINTENANCE) {
-        int status = maintain(now);
-        if (status < 0) { return 0; }
-        work |= status;
+    if (next_round_ready()) {
+        g_gateway_business_records.prepared_ms = now;
+        Records_TracePrepared(now, business.cache.stock);
+        flow(GW_FLOW_READY);
+        work = 1;
     }
     return work;
 }

@@ -1,6 +1,15 @@
+/* Last modified: 2026-11-07 15:27:04 UTC+8. */
 #include "session_wire.h"
 #include "p1_link.h"
 #include <string.h>
+
+#if defined(THREE_BOARD_IP570_STATE3) && THREE_BOARD_IP570_STATE3
+#define BOOT_WIRE_VERSION 6U
+#elif THREE_BOARD_IP570_DRIVE
+#define BOOT_WIRE_VERSION 3U
+#else
+#define BOOT_WIRE_VERSION 2U
+#endif
 
 static void put64(uint8_t *out, uint64_t value)
 {
@@ -18,7 +27,7 @@ void boot_encode(uint8_t out[BOOT_BYTES], unsigned response, const BootFrame *fr
 {
     unsigned i;
     memset(out,0,BOOT_BYTES);
-    out[0]=(uint8_t)(response?BOOT_RESPONSE:BOOT_REQUEST); out[1]=2U;
+    out[0]=(uint8_t)(response?BOOT_RESPONSE:BOOT_REQUEST); out[1]=BOOT_WIRE_VERSION;
     out[2]=(uint8_t)frame->command; out[3]=(uint8_t)frame->role;
     for (i=0U;i<4U;++i) { out[4U+i]=(uint8_t)(frame->sequence>>(24U-8U*i)); }
     put64(out+8U,frame->epoch); memcpy(out+16U,fingerprint,16U);
@@ -30,9 +39,9 @@ int boot_decode(BootFrame *frame,const uint8_t *data,size_t length,unsigned resp
 {
     unsigned i;
     if (length!=BOOT_BYTES || client_uart_check(data,length)!=0 ||
-        data[0]!=(response?BOOT_RESPONSE:BOOT_REQUEST) || data[1]!=2U ||
+        data[0]!=(response?BOOT_RESPONSE:BOOT_REQUEST) || data[1]!=BOOT_WIRE_VERSION ||
         data[2]<BOOT_CONNECT || data[2]>BOOT_STATUS || data[3]!=role ||
-        memcmp(data+16U,fingerprint,16U)!=0 || data[32]>BOOT_RUNNING) { return -1; }
+        memcmp(data+16U,fingerprint,16U)!=0 || data[32]>BOOT_CONTROL_READY) { return -1; }
     for (i=34U;i<BOOT_BYTES-2U;++i) { if (data[i]) { return -1; } }
     frame->command=data[2]; frame->role=role; frame->sequence=0U; frame->epoch=0U;
     for (i=4U;i<8U;++i) { frame->sequence=(frame->sequence<<8)|data[i]; }
@@ -48,6 +57,7 @@ int session_wire_hello(uint8_t *out, size_t capacity, WireRole peer, const uint8
         return wire_p2_compact_encode(out, capacity, binding, GW_BOOT_HELLO, first, fingerprint, 32U);
     }
     if (peer != WIRE_P1 || capacity < CLIENT_UART_INPUT_BYTES) { return -1; }
+    memset(out, 0, CLIENT_UART_INPUT_BYTES);
     out[0] = GW_BOOT_HELLO;
     put64(out + 1U, first);
     memcpy(out + WIRE_HEADER_BYTES, fingerprint, 32U);

@@ -1,4 +1,5 @@
 #include "peer_board.h"
+#include "../Common/runtime_clock.h"
 #if BOARD_ROLE_P1
 #include "gateway_config.h"
 #if BOARD_CLIENT_BAUD != GW_USART2_BAUD
@@ -120,6 +121,9 @@ uint32_t PeerBoard_Init(void)
     g_board.initialized = 0U;
     if (SystemCoreClock != 72000000U) { g_board.errors = BOARD_ERROR_CLOCK; return g_board.errors; }
     NVIC_PriorityGroupConfig(NVIC_PriorityGroup_2);
+    RCC->AHBENR |= RCC_AHBENR_FLITFEN;
+    SCB->SCR &= ~(SCB_SCR_SLEEPDEEP_Msk | SCB_SCR_SLEEPONEXIT_Msk);
+    RuntimeClock_Init();
     RCC_APB2PeriphClockCmd(RCC_APB2Periph_AFIO | RCC_APB2Periph_GPIOA | RCC_APB2Periph_GPIOB |
                           RCC_APB2Periph_SPI1, ENABLE);
     RCC_APB1PeriphClockCmd(RCC_APB1Periph_TIM2, ENABLE);

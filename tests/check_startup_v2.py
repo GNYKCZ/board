@@ -5,7 +5,7 @@ import ctypes as c
 import json
 import shutil
 from pathlib import Path
-from check_three_gateway import OUT, BOARD, build, configure_abi
+from check_three_gateway import OUT, BOARD, BOOT_BYTES, build, configure_abi
 from verify_three_gateway_records import verify_packets
 
 
@@ -64,7 +64,7 @@ def scenario(name, power=(0,0,0), action=None):
                     if p.host_spi_tx_length()==n:
                         gateway.host_spi_complete(c.string_at(p.host_spi_tx_data(),n),n); p.host_spi_tx_done(n)
                 else:
-                    reply=c.string_at(p.host_spi_tx_data(),min(n,75))+bytes(max(0,n-75))
+                    reply=c.string_at(p.host_spi_tx_data(),min(n,BOOT_BYTES))+bytes(max(0,n-BOOT_BYTES))
                     if action=='drop' and data[0]==0xb0 and 6<=drops<9:
                         drops+=1; data=bytes(n)
                     p.host_spi_deliver(data,n); gateway.host_spi_complete(reply,n)
@@ -82,7 +82,7 @@ def scenario(name, power=(0,0,0), action=None):
                         origins[0]=now; boot_epoch=0 if action=='power_g_ready' else boot_epoch+1; gateway.Gateway_Init();gateway.GatewayLinks_SetBootEpoch(boot_epoch)
                     else:
                         assert connects and peers[1].host_spi_ready()
-                        peers[1].host_spi_deliver(connects[0],75)
+                        peers[1].host_spi_deliver(connects[0],BOOT_BYTES)
                         peers[1].host_poll(now-origins[2])
                         assert states[1][10]==5,tuple(states[1])
                     acted=True; ready_at=None; events.append(action)

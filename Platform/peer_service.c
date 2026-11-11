@@ -1,3 +1,4 @@
+/* Last modified: 2026-11-07 22:01:13 UTC+8. */
 #include "peer_service.h"
 #include "board.h"
 #include "board_transport.h"
@@ -10,13 +11,61 @@
 #include "p1_link.h"
 #include "session_wire.h"
 #include "usart2_p1.h"
+#if THREE_BOARD_IP570_STATE3 && BOARD_ROLE_P1
+#include "drive_correction_seed.h"
+#endif
 #include <string.h>
+#if THREE_BOARD_IP570_BDF2
+#include "peer_profile_ip570_drive3_bdf2.inc"
+#elif THREE_BOARD_IP570_VENDOR_AUG
+#include "peer_profile_ip570_drive3_vendor_aug.inc"
+#elif THREE_BOARD_IP570_S0
+#include "peer_profile_ip570_drive3_s0.inc"
+#elif THREE_BOARD_IP570_VENDOR_MATCH == 8
+#include "peer_profile_ip570_drive3_m_netdrive_qx26480.inc"
+#elif THREE_BOARD_IP570_VENDOR_MATCH == 7
+#include "peer_profile_ip570_drive3_m_netdrive_qx22500.inc"
+#elif THREE_BOARD_IP570_VENDOR_MATCH == 6
+#include "peer_profile_ip570_drive3_m_netdrive.inc"
+#elif THREE_BOARD_IP570_VENDOR_MATCH == 5
+#include "peer_profile_ip570_drive3_vendor_match_qx22000_request_only_r4.inc"
+#elif THREE_BOARD_IP570_VENDOR_MATCH == 4
+#include "peer_profile_ip570_drive3_vendor_match_qx22000_request_only_obs24.inc"
+#elif THREE_BOARD_IP570_VENDOR_MATCH == 3
+#include "peer_profile_ip570_drive3_vendor_match_qx22000_request_only.inc"
+#elif THREE_BOARD_IP570_VENDOR_MATCH == 2
+#include "peer_profile_ip570_drive3_vendor_match_qx22000.inc"
+#elif THREE_BOARD_IP570_VENDOR_MATCH
+#include "peer_profile_ip570_drive3_vendor_match.inc"
+#elif THREE_BOARD_IP570_QOMEGA400_S4
+#include "peer_profile_ip570_drive3_qomega400_s4.inc"
+#elif THREE_BOARD_IP570_S4
+#include "peer_profile_ip570_drive3_s4.inc"
+#elif THREE_BOARD_IP570_QX20000
+#include "peer_profile_ip570_drive3_qx20000.inc"
+#elif THREE_BOARD_IP570_QX24000_R32
+#include "peer_profile_ip570_drive3_qx24000_r32.inc"
+#elif THREE_BOARD_IP570_QX38000
+#include "peer_profile_ip570_drive3_qx38000.inc"
+#elif THREE_BOARD_IP570_STATE3
+#include "peer_profile_ip570_drive3.inc"
+#elif THREE_BOARD_IP570_DRIVE
+#include "peer_profile_ip570_drive.inc"
+#elif THREE_BOARD_IP570_SHADOW
+#include "peer_profile_ip570_shadow.inc"
+#elif THREE_BOARD_IP570
+#include "peer_profile_ip570.inc"
+#elif THREE_BOARD_LONG_RUN
+#include "peer_profile_long.inc"
+#else
 #include "peer_profile.inc"
+#endif
 
 enum { HELLO, SEED, PREFIX1, PREFIX2, WAIT_INPUT, SUFFIX1, SUFFIX2,
        TRUNCATE, READY1, READY2, SNAPSHOT, WAIT_OUTPUT, FINISHED, WAIT_GATEWAY };
 enum { UART_INPUT_RX=4, UART_BUSY,
-       UART_OUTPUT_TX, UART_TERMINAL_RX, UART_TERMINAL_TX };
+       UART_OUTPUT_TX, UART_TERMINAL_RX, UART_TERMINAL_TX,
+       UART_CORRECTION_RX, UART_CORRECTION_WAIT_PREFIX };
 enum { SPI_COMMAND=0, SPI_STATUS_TX=3, SPI_RESULT_WAIT, SPI_RESULT_TX };
 volatile PeerServiceDiagnostics g_peer_service;
 static RoundRuntime runtime;
@@ -25,12 +74,17 @@ static MaterialPool pool;
 static uint8_t pending_input[CLIENT_UART_INPUT_BYTES-2U];
 #else
 static P2Client client;
+#if THREE_BOARD_IP570_STATE3
+static unsigned drive_share_needed;
 #endif
-static FieldElement words[BOARD_ROLE_P1?49U:36U], own[5];
+#endif
+static FieldElement words[BOARD_ROLE_P1 ? SC_P1_WORDS : SC_UV_WORDS], own[5], ahead_prefix[SC_MATRIX_WORDS];
+static unsigned ahead_prefix_count;
 static WireSeedStream stream;
 static unsigned seed_index, armed, round_active, seed_valid, seed_ahead;
 static uint64_t seed_step;
 static uint32_t round_started, waiting_started;
+static uint32_t prefix_started_cycle, prefix_transfer_cycle;
 #if !BOARD_ROLE_P1
 static uint16_t peer_ended_us;
 #endif
@@ -39,6 +93,14 @@ static uint8_t boot_reply[BOOT_BYTES];
 static uint64_t boot_epoch;
 static uint32_t boot_last_sequence;
 static unsigned boot_started;
+#if THREE_BOARD_IP570_DRIVE
+static uint8_t initial_parts[INIT_STATE_BYTES];
+static unsigned initial_seen;
+#if BOARD_ROLE_P1
+static uint64_t initial_nonce;
+static unsigned initial_reply_wait;
+#endif
+#endif
 #if BOARD_ROLE_P1
 static unsigned boot_reply_pending;
 #else
@@ -71,7 +133,7 @@ static void finish(unsigned reason)
 #if !BOARD_ROLE_P1
     p2_client_abort(&client);
 #endif
-    memset(&stream,0,sizeof(stream)); memset(words,0,sizeof(words));
+    memset(&stream,0,sizeof(stream)); memset(words,0,sizeof(words)); memset(ahead_prefix,0,sizeof(ahead_prefix));
     g_peer_service.phase=FINISHED;
     PeerExport_Init();
 }
@@ -83,12 +145,13 @@ static int load(FieldElement *out,const uint8_t *data,unsigned count)
 }
 static void init_seed(uint64_t step)
 {
-    seed_index=0U; seed_step=step; seed_valid=1U;
+    seed_index=ahead_prefix_count=0U; seed_step=step; seed_valid=1U;
     (void)peer_seed_digest;
     (void)wire_seed_stream_init_id(&stream,peer_seed_key,step,BOARD_ROLE_P1?1U:2U);
 }
 static void start_seed(void)
 {
+    prefix_started_cycle=RuntimeClock_WallCycles();
     if (!seed_valid || seed_step!=runtime.step) { init_seed(runtime.step); }
     seed_ahead=0U;
     g_peer_service.phase=SEED;
@@ -97,11 +160,19 @@ static void start_seed(void)
 static int seed_candidate(void)
 {
     int result;
-    unsigned count=BOARD_ROLE_P1?49U:36U;
+    uint32_t started_cycle=RuntimeClock_Cycles();
+    unsigned count=BOARD_ROLE_P1?SC_P1_WORDS:SC_UV_WORDS;
     if (seed_index==count) { return 1; }
     result=wire_seed_field(&stream,&words[seed_index]);
-    if (result<0) { return -1; }
-    if (!result) { return 0; }
+    if (result<=0) {
+        test_records_metric_max(&g_test_records,PEER_METRIC_SEED_SLICE,RuntimeClock_Cycles()-started_cycle, g_peer_service.row+1U);
+        return result;
+    }
+    if (seed_ahead && seed_index<SC_MATRIX_WORDS) {
+        if (field_sub(&ahead_prefix[seed_index],&runtime.matrix[seed_index],&words[seed_index])!=0) { return -1; }
+        ++ahead_prefix_count;
+    }
+    test_records_metric_max(&g_test_records,PEER_METRIC_SEED_SLICE,RuntimeClock_Cycles()-started_cycle, g_peer_service.row+1U);
     return ++seed_index==count?1:0;
 }
 static int seed_poll(void)
@@ -110,17 +181,24 @@ static int seed_poll(void)
     if (result<0) { return -1; }
     if (!result) { return 0; }
 #if BOARD_ROLE_P1
+#if THREE_BOARD_IP570_DRIVE
+    if (g_peer_service.uart_phase==UART_CORRECTION_RX) { return 0; }
+#endif
     {
         RuntimeCorrection correction;
         unsigned i;
-        memcpy(correction.w,words+36U,sizeof(correction.w));
-        for (i=0U;i<8U;++i) { correction.masks[i/2U][i%2U]=words[41U+i]; }
+        memcpy(correction.w,words+SC_UV_WORDS,sizeof(correction.w));
+        for (i=0U;i<2U*SC_STATE;++i) { correction.masks[i/2U][i%2U]=words[SC_UV_WORDS+SC_ROWS+i]; }
         if (material_stage(&pool,peer_binding,runtime.step,&correction)!=0) { return -1; }
     }
+#elif THREE_BOARD_IP570_STATE3
+    if (drive_share_needed) { return 0; }
 #endif
-    if (runtime_start(&runtime,runtime.step,words,words+30U,g_spi_tx,WIRE_MAX_TX_BYTES,&application_length)!=0) {
+    if (runtime_start_cached(&runtime,runtime.step,words,words+SC_MATRIX_WORDS,g_spi_tx,WIRE_MAX_TX_BYTES,&application_length,
+                             ahead_prefix_count==SC_MATRIX_WORDS?ahead_prefix:NULL)!=0) {
         return -1;
     }
+    if (ahead_prefix_count==SC_MATRIX_WORDS) { ++g_peer_service.ahead_prefix_hits; }
     g_peer_service.phase=PREFIX1;
     return 0;
 }
@@ -152,7 +230,7 @@ static int begin_frame(void)
     } else {
         uint8_t message=tag(phase);
         length=message==WIRE_PREFIX?WIRE_MAX_TX_BYTES:message==WIRE_SUFFIX?WIRE_HEADER_BYTES+2U*FIELD_BYTES:
-               message==WIRE_TRUNCATION?WIRE_HEADER_BYTES+4U*FIELD_BYTES:WIRE_HEADER_BYTES;
+               message==WIRE_TRUNCATION?WIRE_HEADER_BYTES+SC_STATE*FIELD_BYTES:WIRE_HEADER_BYTES;
         if (sender(phase)==role || phase==PREFIX1 || phase==SUFFIX1) {
             if ((message==WIRE_READY || message==WIRE_TRUNCATION) &&
                 runtime_emit(&runtime,message,g_spi_tx,WIRE_MAX_TX_BYTES,&application_length)!=0) { return -1; }
@@ -161,6 +239,7 @@ static int begin_frame(void)
     }
     crc=wire_crc16_ccitt_false(g_spi_tx,length);
     g_spi_tx[length]=(uint8_t)(crc>>8); g_spi_tx[length+1U]=(uint8_t)crc;
+    if (phase==PREFIX1) { prefix_transfer_cycle=RuntimeClock_WallCycles(); }
     return Transport_SPI_Arm((uint16_t)(length+2U),!boot_started?30000U:1000U);
 }
 static int end_frame(void)
@@ -187,6 +266,10 @@ static int end_frame(void)
     }
     {
         uint8_t message=tag(phase);
+        uint32_t started_cycle=RuntimeClock_Cycles();
+        if (phase==PREFIX1) {
+            test_records_metric_max(&g_test_records,PEER_METRIC_PREFIX_TRANSFER,RuntimeClock_WallCycles()-prefix_transfer_cycle, g_peer_service.row+1U);
+        }
         if (phase==PREFIX1 || phase==SUFFIX1) {
             /* Both DMA directions complete: publish TX completion before RX. */
             if (runtime_sent(&runtime,message,runtime.step)!=0 ||
@@ -194,18 +277,38 @@ static int end_frame(void)
         } else if (sender(phase)==role) {
             if (runtime_sent(&runtime,message,runtime.step)!=0) { return -1; }
         } else if (runtime_peer(&runtime,g_spi_rx,length)!=0) { return -1; }
+        if (phase==PREFIX1) {
+            test_records_metric_max(&g_test_records,PEER_METRIC_PREFIX_CPU,RuntimeClock_Cycles()-started_cycle, g_peer_service.row+1U);
+        }
     }
     if (phase==PREFIX1) {
+        test_records_metric_max(&g_test_records,PEER_METRIC_PREFIX_PREPARATION,RuntimeClock_WallCycles()-prefix_started_cycle, g_peer_service.row+1U);
         g_peer_service.phase=WAIT_INPUT;
-        if (!boot_started) { g_peer_service.boot_state=BOOT_PREPARED; }
+        if (!boot_started) {
+            g_peer_service.boot_state=THREE_BOARD_IP570_DRIVE?BOOT_CONTROL_READY:BOOT_PREPARED;
+#if THREE_BOARD_IP570_DRIVE && BOARD_ROLE_P1
+            if (initial_reply_wait) { initial_reply_wait=0; boot_reply_pending=1; }
+#endif
+        }
+#if THREE_BOARD_IP570_DRIVE && BOARD_ROLE_P1
+        if (g_peer_service.uart_phase==UART_CORRECTION_WAIT_PREFIX) {
+#if !THREE_BOARD_IP570_STATE3
+            if (GatewayUart2_Receive(g_client_rx,BOOT_BYTES)!=0) { return -1; }
+#endif
+            if (GatewayUart2_Send(g_client_tx,CLIENT_DRIVE_CORRECTION_ACK_BYTES)!=0) { return -1; }
+            g_peer_service.uart_phase=UART_INPUT_RX;
+        }
+#endif
         g_peer_service.bound=1U;
         /* sc_open_prefix released current U/V. Reuse that buffer for next step,
            while DMA/online phases own their independent data and buffers. */
-        if (g_peer_service.row+1U<24U) { init_seed(runtime.step+1U); seed_ahead=1U; }
+        if (g_peer_service.row+1U<THREE_RUN_STEPS) { init_seed(runtime.step+1U); seed_ahead=1U; }
     } else if (phase==SUFFIX1) { g_peer_service.phase=TRUNCATE; }
     else if (phase==READY2) {
         unsigned i;
-        for (i=0U;i<4U;++i) { own[i]=runtime.state[i]; }
+        /* Export v5 retains four state slots for existing readers. */
+        memset(own,0,sizeof(own));
+        for (i=0U;i<SC_STATE;++i) { own[i]=runtime.state[i]; }
         own[4]=runtime.output;
 #if BOARD_ROLE_P1
         if (runtime_emit(&runtime,WIRE_OUTPUT,g_client_tx,sizeof(g_client_tx),&application_length)!=0 ||
@@ -226,15 +329,17 @@ static int end_frame(void)
 static int next_round(void)
 {
     uint32_t elapsed=g_board.systick_ms-round_started;
+    uint32_t started_cycle=RuntimeClock_Cycles();
     /* Local-only logging occurs after the output transport completed. */
     if (test_records_append_local(&g_test_records,peer_first+g_peer_service.row,own,
                                  runtime.state_version==peer_first+g_peer_service.row+1U)!=0) { return -1; }
+    test_records_metric_max(&g_test_records,PEER_METRIC_RECORD,RuntimeClock_Cycles()-started_cycle, g_peer_service.row+1U);
     if (elapsed>g_peer_service.max_round_ms) { g_peer_service.max_round_ms=elapsed; }
     round_active=0U; waiting_started=g_board.systick_ms;
 #if BOARD_ROLE_P1
     if (g_gateway_uart_rx!=GW_UART_ACTIVE && g_gateway_uart_rx!=GW_UART_DONE) { return -1; }
 #endif
-    if (++g_peer_service.row==24U) {
+    if (++g_peer_service.row==THREE_RUN_STEPS) {
 #if BOARD_ROLE_P1
         g_peer_service.uart_phase=UART_TERMINAL_RX;
 #else
@@ -243,10 +348,33 @@ static int next_round(void)
 #endif
         return 0;
     }
+
 #if BOARD_ROLE_P1
-    g_peer_service.uart_phase=UART_INPUT_RX;
+#if THREE_BOARD_IP570_STATE3
+    {
+        FieldElement masks[SC_STATE];
+        unsigned i;
+        if (!runtime_ready_to_start(&runtime) ||
+            client_drive_masks(masks,drive_correction_seed,boot_epoch,runtime.step)!=0) { return -1; }
+        for (i=0U;i<SC_STATE;++i) {
+            if (field_add(&runtime.state[i],&runtime.state[i],&masks[i])!=FIELD_OK) { return -1; }
+        }
+        if (client_drive_ack_encode(g_client_tx,runtime.step,boot_epoch)!=0) { return -1; }
+        g_peer_service.uart_phase=UART_CORRECTION_WAIT_PREFIX;
+    }
+#elif THREE_BOARD_IP570_DRIVE
+    g_peer_service.uart_phase=UART_CORRECTION_RX;
 #else
-    if (p2_client_prepare_measurement(&client,runtime.step)!=0 || listen_command()!=0) { return -1; }
+    g_peer_service.uart_phase=UART_INPUT_RX;
+#endif
+#else
+#if THREE_BOARD_IP570_STATE3
+    drive_share_needed=1U;
+#endif
+    started_cycle=RuntimeClock_Cycles();
+    if (p2_client_prepare_measurement(&client,runtime.step)!=0) { return -1; }
+    test_records_metric_max(&g_test_records,PEER_METRIC_MEASUREMENT,RuntimeClock_Cycles()-started_cycle, g_peer_service.row+1U);
+    if (listen_command()!=0) { return -1; }
     g_peer_service.gateway_phase=SPI_COMMAND;
 #endif
     start_seed();
@@ -272,7 +400,27 @@ static int uart_poll(void)
         return 1;
     }
     if (g_gateway_uart_rx!=GW_UART_DONE) { return 0; }
-    if (!boot_started && (g_client_rx[0]==BOOT_REQUEST || g_peer_service.boot_state!=BOOT_PREPARED)) {
+#if THREE_BOARD_IP570_DRIVE && !THREE_BOARD_IP570_STATE3
+    if (state==UART_CORRECTION_RX) {
+        int32_t delta_q16, r_delta_q16, correction[4];
+        unsigned i;
+        if (!runtime_ready_to_start(&runtime) ||
+            client_drive_correction_decode(g_client_rx,runtime.step,boot_epoch,&delta_q16,&r_delta_q16)!=0) { return -1; }
+        client_drive_state_correction(delta_q16,r_delta_q16,correction);
+        /* Applying the public correction to one share changes their sum. */
+        for (i=0U;i<SC_STATE;++i) {
+            FieldElement delta;
+            if (field_from_i64(&delta,correction[i])!=0 ||
+                field_add(&runtime.state[i],&runtime.state[i],&delta)!=0) { return -1; }
+        }
+        memcpy(g_client_tx,g_client_rx,CLIENT_DRIVE_CORRECTION_ACK_BYTES-2U);
+        g_client_tx[0]=CLIENT_DRIVE_CORRECTION_ACK;
+        if (client_uart_seal(g_client_tx,CLIENT_DRIVE_CORRECTION_ACK_BYTES)!=0) { return -1; }
+        g_peer_service.uart_phase=UART_CORRECTION_WAIT_PREFIX;
+        return 1;
+    }
+#endif
+    if (!boot_started && (g_client_rx[0]==BOOT_REQUEST || (g_client_rx[0]>=INIT_P1 && g_client_rx[0]<=INIT_P2_HI) || g_peer_service.boot_state<BOOT_PREPARED)) {
         (void)boot_command(g_client_rx,BOOT_BYTES);
         if (GatewayUart2_Receive(g_client_rx,BOOT_BYTES)!=0) { return -1; }
         return 1;
@@ -287,7 +435,7 @@ static int uart_poll(void)
     }
     if (state==UART_TERMINAL_RX) {
         uint8_t expected[BOOT_BYTES];
-        if (session_wire_terminal(expected,peer_first+23U,peer_manifest,1U,24U,0U)!=0 ||
+        if (session_wire_terminal(expected,peer_first+THREE_RUN_STEPS-1U,peer_manifest,1U,THREE_RUN_STEPS,0U)!=0 ||
             memcmp(expected,g_client_rx,sizeof(expected))!=0 || test_records_status(&g_test_records)!=TEST_COMPLETE) { return -1; }
         memcpy(g_client_tx,g_client_rx,25U); g_client_tx[0]=GW_TERMINAL_ACK;
         if (client_uart_seal(g_client_tx,27U)!=0 || GatewayUart2_Send(g_client_tx,27U)!=0) { return -1; }
@@ -312,13 +460,32 @@ static int spi_poll(void)
         unsigned received=g_peer_spi2.received;
         if (phase==SPI_COMMAND) {
             const uint8_t *data=PeerSPI2_Data();
-            if (!boot_started && (data[0]==BOOT_REQUEST || g_peer_service.boot_state!=BOOT_PREPARED)) {
+#if THREE_BOARD_IP570_STATE3
+            if (data[0]==CLIENT_DRIVE_SHARE_TAG) {
+                FieldElement shares[SC_STATE];
+                unsigned i;
+                if (!boot_started || !drive_share_needed || received!=CLIENT_DRIVE_CORRECTION_BYTES ||
+                    !runtime_ready_to_start(&runtime) ||
+                    client_drive_share_decode(data,runtime.step,boot_epoch,shares)!=0 ||
+                    PeerSPI2_Release()!=0) { return -1; }
+                for (i=0U;i<SC_STATE;++i) {
+                    if (field_add(&runtime.state[i],&runtime.state[i],&shares[i])!=FIELD_OK) { return -1; }
+                }
+                drive_share_needed=0U;
+                if (listen_command()!=0) { return -1; }
+                return 1;
+            }
+            if (drive_share_needed && data[0]==WIRE_P2_COMPACT_PERMIT) { return -1; }
+#endif
+            if (!boot_started && (data[0]==BOOT_REQUEST || (data[0]>=INIT_P1 && data[0]<=INIT_P2_HI) || g_peer_service.boot_state<BOOT_PREPARED)) {
                 if (PeerSPI2_Release()!=0) { return -1; }
                 (void)boot_command(data,received);
                 if (listen_command()!=0) { return -1; }
                 return 1;
             } else {
+                uint32_t started_cycle=RuntimeClock_Cycles();
                 int status=p2_client_receive(&client,data,received);
+                test_records_metric_max(&g_test_records,PEER_METRIC_COMMAND,RuntimeClock_Cycles()-started_cycle, g_peer_service.row+1U);
                 if (status<0 || PeerSPI2_Release()!=0) { return -1; }
                 if (status==1) {
                     boot_started=1U; g_peer_service.boot_state=BOOT_RUNNING;
@@ -358,12 +525,22 @@ static void boot_reset(unsigned error)
     Transport_Init(); runtime_abort(&runtime);
 #if !BOARD_ROLE_P1
     p2_client_abort(&client);
+#if THREE_BOARD_IP570_STATE3
+    drive_share_needed=0U;
 #endif
-    memset(words,0,sizeof(words)); memset(&stream,0,sizeof(stream));
+#endif
+    memset(words,0,sizeof(words)); memset(ahead_prefix,0,sizeof(ahead_prefix)); memset(&stream,0,sizeof(stream));
     memset((void *)&g_peer_service,0,sizeof(g_peer_service));
     g_peer_service.phase=WAIT_GATEWAY; g_peer_service.boot_error=error;
     g_peer_service.uart_phase=UART_INPUT_RX;
-    armed=round_active=boot_started=seed_valid=seed_ahead=0U;
+    armed=round_active=boot_started=seed_valid=seed_ahead=ahead_prefix_count=0U;
+#if THREE_BOARD_IP570_DRIVE
+    initial_seen=0;
+#if BOARD_ROLE_P1
+    initial_reply_wait=0; initial_nonce=0;
+#endif
+    memset(initial_parts,0,sizeof(initial_parts));
+#endif
 #if BOARD_ROLE_P1
     boot_reply_pending=0U;
 #endif
@@ -372,9 +549,9 @@ static void boot_reset(unsigned error)
 }
 static int prepare_runtime(void)
 {
-    FieldElement initial[34];
-    if (load(initial,peer_initial_bytes,34U)!=0) { return 11; }
-    if (runtime_init(&runtime,BOARD_ROLE_P1?WIRE_P1:WIRE_P2,peer_first,initial,initial+30U,
+    FieldElement initial[SC_PREFIX_WORDS];
+    if (load(initial,peer_initial_bytes,SC_PREFIX_WORDS)!=0) { return 11; }
+    if (runtime_init(&runtime,BOARD_ROLE_P1?WIRE_P1:WIRE_P2,peer_first,initial,initial+SC_MATRIX_WORDS,
 #if BOARD_ROLE_P1
                      &pool,peer_binding)!=0) { return 12; }
 #else
@@ -382,12 +559,64 @@ static int prepare_runtime(void)
     if (p2_client_init_compact(&client,&runtime,peer_binding,peer_measurement_key)!=0) { return 14; }
     if (p2_client_prepare_measurement(&client,peer_first)!=0) { return 15; }
 #endif
+
     return 0;
 }
 static int boot_command(const uint8_t *data,size_t length)
 {
     BootFrame request;
     unsigned error=0U;
+#if THREE_BOARD_IP570_DRIVE
+    if (length==BOOT_BYTES && data[0]>=INIT_P1 && data[0]<=INIT_P2_HI) {
+        uint64_t epoch=0; unsigned i;
+        if (boot_started || g_peer_service.boot_state<BOOT_PREPARED || client_uart_check(data,length)!=0) { return -1; }
+        for (i=0;i<8U;++i) { epoch=(epoch<<8)|data[1U+i]; }
+        if (epoch!=boot_epoch) { return -1; }
+#if BOARD_ROLE_P1
+        if (data[0]!=INIT_P1) { return -1; }
+        {
+            uint64_t nonce=0; WireSeedStream masks;
+            for (i=0;i<8U;++i) { nonce=(nonce<<8)|data[9U+i]; }
+            for (i=17U;i<BOOT_BYTES-2U;++i) { if (data[i]) { return -1; } }
+            if (!(nonce>>63) || (initial_seen && nonce!=initial_nonce)) { return -1; }
+            if (!initial_seen) {
+                if (wire_seed_stream_init_id(&masks,peer_seed_key,nonce,1U)!=0) { return -1; }
+                for (i=0;i<SC_STATE;++i) {
+                    unsigned attempt; int accepted=0;
+                    for (attempt=0;attempt<128U && !accepted;++attempt) {
+                        accepted=wire_seed_field(&masks,&runtime.state[i]);
+                        if (accepted<0) { return -1; }
+                    }
+                    if (!accepted) { return -1; }
+                }
+                memset(&masks,0,sizeof(masks)); initial_nonce=nonce; initial_seen=1U;
+                start_seed();
+            }
+        }
+#else
+        if (data[0]!=INIT_P2_LO && data[0]!=INIT_P2_HI) { return -1; }
+        {
+            unsigned part=data[0]-INIT_P2_LO, bit=1U<<part;
+            if (initial_seen&bit) {
+                if (memcmp(initial_parts+INIT_PART_BYTES*part,data+9U,INIT_PART_BYTES)!=0) { return -1; }
+            } else {
+                memcpy(initial_parts+INIT_PART_BYTES*part,data+9U,INIT_PART_BYTES); initial_seen|=bit;
+                if (initial_seen==3U) {
+                    if (load(runtime.state,initial_parts,SC_STATE)!=0) { return -1; }
+                    start_seed();
+                }
+            }
+        }
+#endif
+        memcpy(boot_reply,data,BOOT_BYTES); boot_reply[0]=(uint8_t)(data[0]+3U);
+        if (client_uart_seal(boot_reply,BOOT_BYTES)!=0) { return -1; }
+#if BOARD_ROLE_P1
+        initial_reply_wait=g_peer_service.boot_state!=BOOT_CONTROL_READY;
+        boot_reply_pending=!initial_reply_wait;
+#endif
+        return 0;
+    }
+#endif
     if (boot_decode(&request,data,length,0U,BOARD_ROLE_P1?1U:2U,peer_boot_fingerprint)!=0) {
         g_peer_service.boot_error=31U; return -1;
     }
@@ -407,7 +636,17 @@ static int boot_command(const uint8_t *data,size_t length)
     } else if (request.command==BOOT_PREPARE && g_peer_service.boot_state==BOOT_PEER_OK) {
         g_peer_service.boot_state=BOOT_PREPARING;
         error=(unsigned)prepare_runtime();
-        if (!error) { start_seed(); }
+        if (!error) {
+#if THREE_BOARD_IP570_DRIVE
+            /* U/V/W and the matrix prefix do not depend on the PA5 snapshot.
+             * Keep the state-dependent prefix gated by INIT_P1 / INIT_P2. */
+            init_seed(runtime.step);
+            seed_ahead=1U;
+            g_peer_service.boot_state=BOOT_PREPARED;
+#else
+            start_seed();
+#endif
+        }
         else if (error==15U) { finish(500U); return -1; }
         else { boot_reset(error); }
     }
@@ -521,7 +760,7 @@ int PeerService_Poll(void)
             work=1;
         }
     }
-    if (seed_ahead && g_peer_service.phase!=SEED && seed_index<(BOARD_ROLE_P1?49U:36U)) {
+    if (seed_ahead && g_peer_service.phase!=SEED && seed_index<(BOARD_ROLE_P1?SC_P1_WORDS:SC_UV_WORDS)) {
         if (seed_candidate()<0) { finish(500U); return 0; }
         work=1;
     }

@@ -1,12 +1,18 @@
-/* Last modified: 2026-11-06 12:58 +08:00. P25519 three-board public replay. */
-/* Last modified: 2026-11-05 19:40 +08:00. Automatic startup v2; S starts prepared replay; READY PA8. */
+/* Last modified: 2026-11-06 22:40:28 UTC+8. M127 four-board 4096-step public replay at 20 ms. */
+/* Last modified: 2026-11-06 21:22 +08:00. P25519 O1, event-safe polling, concurrent refill, cycle/wall metrics. */
 #include "stm32f10x.h"
 #include "gateway.h"
+#include "records.h"
+#include "../../Common/run_events.h"
 int main(void)
 {
     Gateway_Init();
     /* Connection and preparation are automatic; S starts replay after READY. */
     for (;;) {
-        if (!Gateway_Poll()) { __WFI(); }
+        uint32_t observed = g_run_event_epoch;
+        int work;
+        Records_MetricMax(GW_METRIC_IRQ_POLL, RunEvents_TakeLatency());
+        work = Gateway_Poll();
+        RunEvents_Idle(observed, work);
     }
 }

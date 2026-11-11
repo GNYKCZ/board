@@ -81,16 +81,17 @@ void p255_acc_add(P255Accumulator *acc, const P255 *a, const P255 *b)
 {
     unsigned i,j;
     for (i=0;i<8;++i) {
-        uint64_t carry=0;
+        uint32_t *row=acc->limb+i;
+        uint32_t factor=a->limb[i],carry=0;
         for (j=0;j<8;++j) {
-            carry+=(uint64_t)a->limb[i]*b->limb[j]+acc->limb[i+j];
-            acc->limb[i+j]=(uint32_t)carry;
-            carry>>=32;
+            uint64_t sum=(uint64_t)factor*b->limb[j]+row[j]+carry;
+            row[j]=(uint32_t)sum;
+            carry=(uint32_t)(sum>>32);
         }
-        for (j=i+8;j<17;++j) {
-            carry+=acc->limb[j];
-            acc->limb[j]=(uint32_t)carry;
-            carry>>=32;
+        for (;j<17U-i;++j) {
+            uint64_t sum=(uint64_t)row[j]+carry;
+            row[j]=(uint32_t)sum;
+            carry=(uint32_t)(sum>>32);
         }
     }
 }

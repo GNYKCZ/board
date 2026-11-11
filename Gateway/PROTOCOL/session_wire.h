@@ -1,3 +1,4 @@
+/* Last modified: 2026-11-07 13:50:09 UTC+8. */
 #ifndef GATEWAY_SESSION_WIRE_H
 #define GATEWAY_SESSION_WIRE_H
 #include "wire.h"
@@ -9,12 +10,17 @@
 #define GW_P2_BOOT_BYTES 51U
 /* Startup v2: every SPI clocked request is self-describing, including polls.
  * Responses echo the request sequence; SPI returns the previous response. */
-#define BOOT_BYTES (WIRE_HEADER_BYTES + 2U * FIELD_BYTES + 2U)
+#define BOOT_BYTES (WIRE_HEADER_BYTES + 2U*FIELD_BYTES + 2U)
+#define INIT_PART_BYTES (2U*FIELD_BYTES)
+#define INIT_STATE_BYTES (2U*INIT_PART_BYTES)
 #define BOOT_REQUEST 0xb0U
 #define BOOT_RESPONSE 0xb1U
+#define INIT_P1 0xb2U
+#define INIT_P2_LO 0xb3U
+#define INIT_P2_HI 0xb4U
 enum BootCommand { BOOT_CONNECT=1, BOOT_PEER, BOOT_PREPARE, BOOT_STATUS };
 enum BootState { BOOT_WAIT, BOOT_CONNECTED, BOOT_PEER_WAIT, BOOT_PEER_OK,
-                 BOOT_PREPARING, BOOT_PREPARED, BOOT_RUNNING };
+                 BOOT_PREPARING, BOOT_PREPARED, BOOT_RUNNING, BOOT_CONTROL_READY };
 typedef struct {
     unsigned command, role, state, error;
     uint32_t sequence;

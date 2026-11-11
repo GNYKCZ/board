@@ -17,11 +17,12 @@ typedef struct {
 
 uint32_t wire_self_test(void)
 {
-    /* 自检在上电时单次运行，避免将最大帧和份额数组压入1 KiB启动栈。 */
+    /* Boot-time buffers fit the configured stack and need no permanent RAM. */
     uint8_t bytes[WIRE_MAX_TX_BYTES];
-    FieldElement values[34];
+    FieldElement values[SC_PREFIX_WORDS];
     static const FieldElement expected_values[] = {
-        {{0xffffffecU,0xffffffffU,0xffffffffU,0xffffffffU,0xffffffffU,0xffffffffU,0xffffffffU,0x7fffffffU}},
+        {{0xffffffecU, 0xffffffffU, 0xffffffffU, 0xffffffffU,
+          0xffffffffU, 0xffffffffU, 0xffffffffU, 0x7fffffffU}},
         {{0U, 0U, 0U, 0U}},
         {{0x0D0E0F10UL, 0x090A0B0CUL, 0x05060708UL, 0x01020304UL}},
         {{0U, 0U, 1U, 0U}}
@@ -38,7 +39,13 @@ uint32_t wire_self_test(void)
     for (index = 0U; index < sizeof(WIRE_KATS) / sizeof(WIRE_KATS[0]); ++index) {
         const WireKat *kat = &WIRE_KATS[index];
         size_t length, i;
-        size_t body_length = kat->count * FIELD_BYTES;
+        size_t count = kat->count;
+        if (kat->tag == WIRE_PREFIX) { count = SC_PREFIX_WORDS; }
+        if (kat->tag == WIRE_TRUNCATION) { count = SC_STATE; }
+        if (kat->tag == WIRE_INPUT && kat->recipient == WIRE_P2) {
+            count = SC_INPUT + SC_CORRECTION_WORDS;
+        }
+        size_t body_length = count * FIELD_BYTES;
         size_t frame_length = WIRE_HEADER_BYTES + body_length;
         WireFrame frame;
         char round_id[WIRE_ROUND_ID_BYTES];
@@ -50,11 +57,11 @@ uint32_t wire_self_test(void)
         (void)memcpy(bytes + WIRE_HEADER_BYTES, kat->body, body_length);
         if (wire_decode(&frame, kat->sender, kat->recipient, bytes, frame_length) != 0 ||
             frame.tag != kat->tag || frame.step != kat->step || frame.body_length != body_length ||
-            wire_decode_values(&frame, kat->sender, kat->recipient, values, kat->count) != 0) {
+            wire_decode_values(&frame, kat->sender, kat->recipient, values, count) != 0) {
             errors |= UINT32_C(1) << index;
             continue;
         }
-        for (i = 0U; i < kat->count; ++i) {
+        for (i = 0U; i < count; ++i) {
             FieldElement expected = expected_values[i % 4U];
             if (i % 4U == 3U) { expected.limb[0] = (uint32_t)index; }
             if (memcmp(&expected, &values[i], sizeof(expected)) != 0) {
@@ -63,7 +70,7 @@ uint32_t wire_self_test(void)
             values[i] = expected;
         }
         if (wire_encode(bytes, sizeof(bytes), &length, kat->sender, kat->recipient,
-                        kat->tag, kat->step, values, kat->count) != 0 ||
+                        kat->tag, kat->step, values, count) != 0 ||
             length != frame_length || memcmp(bytes, kat->header, WIRE_HEADER_BYTES) != 0 ||
             memcmp(bytes + WIRE_HEADER_BYTES, kat->body, body_length) != 0) {
             errors |= UINT32_C(1) << index;
@@ -84,8 +91,8 @@ uint32_t wire_self_test(void)
             errors |= UINT32_C(1) << 12;
         }
         bytes[0] = WIRE_INPUT;
-        if (wire_decode(&frame, WIRE_CLIENT, WIRE_P2, bytes, WIRE_HEADER_BYTES + 32U) == 0 ||
-            wire_decode(&frame, WIRE_CLIENT, WIRE_P1, bytes, WIRE_HEADER_BYTES + 33U) == 0) {
+        if (wire_decode(&frame, WIRE_CLIENT, WIRE_P2, bytes, WIRE_HEADER_BYTES + 2U*FIELD_BYTES) == 0 ||
+            wire_decode(&frame, WIRE_CLIENT, WIRE_P1, bytes, WIRE_HEADER_BYTES + 2U*FIELD_BYTES + 1U) == 0) {
             errors |= UINT32_C(1) << 13;
         }
     }

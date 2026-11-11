@@ -43,9 +43,16 @@ static void stopped(void)
 }
 int main(void)
 {
-    const unsigned commands[]={19U,BOOT_BYTES,WIRE_P2_COMPACT_MAX_BYTES}, replies[]={31U,WIRE_P2_COMPACT_RESULT_BYTES,BOOT_BYTES};
+    const unsigned commands[]={WIRE_P2_COMPACT_OVERHEAD, BOOT_BYTES, WIRE_P2_COMPACT_MAX_BYTES};
+    const unsigned replies[]={WIRE_P2_COMPACT_STATUS_BYTES, WIRE_P2_COMPACT_RESULT_BYTES, GW_P2_BOOT_BYTES};
     unsigned i,tail;
     for (tail=0U;tail<2U;++tail) {
+#if THREE_BOARD_IP570_STATE3
+        reset(); assert(PeerSPI2_Receive()==0); select_bus(); end_bus(WIRE_P2_DRIVE_SHARE_BYTES,tail);
+        assert(g_peer_spi2.state==PEER_SPI2_DONE && g_peer_spi2.received==WIRE_P2_DRIVE_SHARE_BYTES);
+        if (tail) { assert(PeerSPI2_Data()[WIRE_P2_DRIVE_SHARE_BYTES-1U]==0xA5U); }
+        stopped(); assert(PeerSPI2_Release()==0);
+#endif
         for (i=0U;i<3U;++i) {
             reset(); assert(PeerSPI2_Receive()==0); select_bus(); end_bus(commands[i],tail);
             assert(g_peer_spi2.state==PEER_SPI2_DONE && g_peer_spi2.received==commands[i]);

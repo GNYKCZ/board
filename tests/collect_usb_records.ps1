@@ -28,7 +28,7 @@ function Get-BoardRecord([string]$PortName, [int]$Role) {
     $port.Handshake = [System.IO.Ports.Handshake]::None
     $port.ReadTimeout = 200
     $port.WriteTimeout = 1000
-    $bytes = New-Object byte[] 4367
+    $bytes = New-Object byte[] 4431
     $received = 0
     $expected = 13
     $watch = [System.Diagnostics.Stopwatch]::StartNew()
@@ -45,7 +45,7 @@ function Get-BoardRecord([string]$PortName, [int]$Role) {
                 $received += $amount
                 if ($received -eq 13 -and $expected -eq 13) {
                     $payload = ([long]$bytes[9] -shl 24) + ([long]$bytes[10] -shl 16) + ([long]$bytes[11] -shl 8) + $bytes[12]
-                    if ($payload -notin @(2432, 4352)) { throw "Invalid record payload length $payload." }
+                    if ($payload -notin @(2432, 2496, 4352, 4416)) { throw "Invalid record payload length $payload." }
                     $expected = [int]$payload + 15
                 }
             } catch [System.TimeoutException] { }

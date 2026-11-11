@@ -17,7 +17,7 @@ static int masks(ClientDealer *job)
 {
     uint8_t raw[64],be[FIELD_BYTES]; FieldElement value,half; unsigned i,j;
     if (job->random(job->random_context,raw,sizeof(raw))!=0) { return fail(job); }
-    for (i=0U;i<8U;++i) {
+    for (i=0U;i<2U*SC_STATE;++i) {
         unsigned length=(i&1U)?2U:14U,offset=(i/2U)*16U+((i&1U)?14U:0U);
         memset(be,0,sizeof(be));
         for (j=0U;j<length;++j) { be[FIELD_BYTES-1U-j]=raw[offset+j]; }
@@ -38,30 +38,30 @@ int client_dealer_poll(ClientDealer *job)
     if (job->phase==READY) { return 1; }
     if (job->phase!=RUNNING) { return -1; }
     at=job->position;
-    if (at<72U) {
+    if (at<2U*SC_UV_WORDS) {
         role=at&1U; index=at/2U;
         status=wire_seed_field(&job->stream[role],&value);
         if (status<0) { return fail(job); }
         if (!status) { return 0; }
         if (!role) { job->pair=value; }
         else {
-            FieldElement *dest=index<30U?&job->u[index]:&job->v[index-30U];
+            FieldElement *dest=index<SC_MATRIX_WORDS?&job->u[index]:&job->v[index-SC_MATRIX_WORDS];
             (void)field_add(dest,&job->pair,&value);
         }
-    } else if (at<77U) {
-        FieldAccumulator acc; unsigned col,row=at-72U;
+    } else if (at<2U*SC_UV_WORDS+SC_ROWS) {
+        FieldAccumulator acc; unsigned col,row=at-2U*SC_UV_WORDS;
         status=wire_seed_field(&job->stream[0],&value);
         if (status<0) { return fail(job); }
         if (!status) { return 0; }
         field_acc_init(&acc,NULL);
-        for (col=0U;col<6U;++col) { (void)field_acc_product(&acc,&job->u[6U*row+col],&job->v[col]); }
+        for (col=0U;col<SC_INNER;++col) { field_acc_product_canonical(&acc,&job->u[SC_INNER*row+col],&job->v[col]); }
         (void)field_acc_finish(&job->correction.w[row],&acc);
         (void)field_sub(&job->correction.w[row],&job->correction.w[row],&value);
-    } else if (at<85U) {
+    } else if (at<2U*SC_UV_WORDS+SC_CORRECTION_WORDS) {
         status=wire_seed_field(&job->stream[0],&value);
         if (status<0) { return fail(job); }
         if (!status) { return 0; }
-        index=at-77U; job->correction.masks[index/2U][index&1U]=value;
+        index=at-2U*SC_UV_WORDS-SC_ROWS; job->correction.masks[index/2U][index&1U]=value;
     } else { return masks(job); }
     ++job->position; return 0;
 }
@@ -69,4 +69,8 @@ int client_dealer_take(ClientDealer *job,RuntimeCorrection *out)
 {
     if (!job || job->phase!=READY || !out) { return -1; }
     *out=job->correction; client_dealer_clear(job); return 0;
+}
+const RuntimeCorrection *client_dealer_peek(const ClientDealer *job)
+{
+    return job != NULL && job->phase == READY ? &job->correction : NULL;
 }

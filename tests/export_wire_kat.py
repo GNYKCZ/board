@@ -1,4 +1,4 @@
-"""M127协议的公开线格式向量；显式构造格式和摘要。"""
+"""P25519协议的公开线格式向量；显式构造格式和摘要。"""
 import argparse
 import json
 from pathlib import Path
@@ -70,7 +70,7 @@ def main():
     output = ROOT / "tests/Build/wire"
     output.mkdir(parents=True, exist_ok=True)
     (output / "oracle.json").write_text(json.dumps(rows, indent=2), encoding="utf-8")
-    print("P25519 wire oracle: 11 directions and all 6 tags")
+    print("P25519 wire oracle: 11 directions, all 6 tags")
 
 
 if __name__ == "__main__":

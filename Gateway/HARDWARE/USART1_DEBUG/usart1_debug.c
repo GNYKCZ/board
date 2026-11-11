@@ -1,3 +1,4 @@
+/* Last modified: 2026-11-08 13:15:11 UTC+8. */
 #include "usart1_debug.h"
 #include "gateway_config.h"
 #include "stm32f10x.h"
@@ -5,6 +6,15 @@
 #include "three_board_test.h"
 #include "timebase.h"
 #include "gateway.h"
+#if GW_ENABLE_MOTOR_SPI
+#include "motor_test.h"
+#include "motor_remote.h"
+#include "spi1_m.h"
+#if THREE_BOARD_IP570_DRIVE
+#include "hardware_links.h"
+#endif
+static unsigned motor_manual;
+#endif
 
 int USART1Debug_Init(void)
 {
@@ -25,16 +35,33 @@ int USART1Debug_Init(void)
     uart.USART_BaudRate = GW_USART1_DEBUG_BAUD;
     USART_Init(USART1, &uart);
     USART_Cmd(USART1, ENABLE);
+#if GW_ENABLE_MOTOR_SPI && THREE_BOARD_IP570_DRIVE
+    /* 逐拍文本由低优先级 TXE 中断发送，主循环继续计算和补料。 */
+    NVIC_ClearPendingIRQ(USART1_IRQn);
+    NVIC_SetPriority(USART1_IRQn,6U);
+    NVIC_EnableIRQ(USART1_IRQn);
+#endif
 #endif
     return 0;
 }
 
 
 #if GW_ENABLE_USART1_DEBUG
-static char line[128];
-static unsigned sent,length,quiet,manual,start_reply;
+static char line[256];
+static volatile unsigned sent,length;
+static unsigned quiet,manual,start_reply;
 static int start_result;
-static uint32_t last_tick,last_status=~0U,last_phase=~0U,last_done=~0U,last_error=~0U;
+static uint32_t last_error=~0U;
+#if !GW_ENABLE_MOTOR_SPI || !THREE_BOARD_IP570_DRIVE
+static uint32_t last_tick,last_status=~0U,last_phase=~0U,last_done=~0U;
+#endif
+#if GW_ENABLE_MOTOR_SPI && THREE_BOARD_IP570_DRIVE
+static uint32_t logged_steps, logged_session;
+static unsigned timing_manual;
+static unsigned startup_manual;
+static MotorTiming timing_copy;
+static unsigned timing_frozen;
+#endif
 static void text(const char *s)
 {
     while (*s && length<sizeof(line)-2U) { line[length++]=*s++; }
@@ -45,14 +72,79 @@ static void number(uint32_t value)
     do { reversed[used++]=(char)('0'+value%10U); value/=10U; } while (value);
     while (used && length<sizeof(line)-2U) { line[length++]=reversed[--used]; }
 }
+#if GW_ENABLE_MOTOR_SPI && THREE_BOARD_IP570_DRIVE && !GW_STATE3_DISPLAY_TRACE
+static void signed_number(int32_t value)
+{
+    if (value<0) { text("-"); number(0U-(uint32_t)value); }
+    else { number((uint32_t)value); }
+}
+#endif
+#if !GW_ENABLE_MOTOR_SPI || !THREE_BOARD_IP570_DRIVE
 static const char *phase_name(unsigned phase)
 {
     static const char *const names[]={"OFF","BIND","PRELOAD","READY","ROUND","APPLY","REFILL","DONE","STOPPED","FAULT"};
     return phase<sizeof(names)/sizeof(names[0])?names[phase]:"UNKNOWN";
 }
+#endif
 static void end_line(void) { line[length++]='\r'; line[length++]='\n'; }
+#if GW_ENABLE_MOTOR_SPI && THREE_BOARD_IP570_DRIVE
+static void timing_value(const char *label, uint32_t value)
+{
+    text(label); number(value);
+}
+
+static void make_timing(void)
+{
+    const MotorTiming *t=&timing_copy;
+    sent=length=0U;
+    if (timing_manual==3U) {
+        timing_frozen=g_motor_first_failure.flags!=0U;
+        timing_copy=timing_frozen?g_motor_first_failure:g_motor_timing;
+        text("GT START");
+        timing_value(" frozen=",timing_frozen); timing_value(" flags=",t->flags);
+        timing_value(" session_hi=",t->session_hi); timing_value(" session_lo=",t->session_lo);
+        timing_value(" seq=",t->seq); timing_value(" preview_ms=",t->preview_ms);
+        timing_value(" preview_tick=",t->preview_tick); timing_value(" start_ms=",t->start_ms);
+        timing_value(" start_tick=",t->start_tick);
+        if ((t->flags&MOTOR_TIMING_START) && t->start_ms-t->preview_ms<65U) {
+            timing_value(" sync_us=",(uint16_t)(t->start_tick-t->preview_tick));
+        }
+    } else if (timing_manual==2U) {
+        text("GT LINK");
+        timing_value(" stage=",t->init_stage);
+        timing_value(" seed_tick=",t->init_ticks[0]);
+        timing_value(" p2_lo_tick=",t->init_ticks[1]);
+        timing_value(" p2_hi_tick=",t->init_ticks[2]);
+        timing_value(" p1_ack_tick=",t->init_ticks[3]);
+        timing_value(" p2_ready_tick=",t->init_ticks[4]);
+        timing_value(" lo_tx=",t->init_attempts[0]); timing_value(" hi_tx=",t->init_attempts[1]);
+        timing_value(" p1_tx=",t->init_attempts[2]); timing_value(" status_tx=",t->init_attempts[3]);
+    } else {
+        text("GT ROUND");
+        timing_value(" row=",t->ack_row); timing_value(" ack_ms=",t->ack_ms);
+        timing_value(" ack_tick=",t->ack_tick); timing_value(" ready_ms=",t->ready_ms);
+        timing_value(" ready_tick=",t->ready_tick);
+        if ((t->flags&MOTOR_TIMING_READY) && t->ready_ms-t->ack_ms<65U) {
+            timing_value(" ack_ready_us=",(uint16_t)(t->ready_tick-t->ack_tick));
+        }
+        timing_value(" fault=",t->fault); timing_value(" mfault=",t->m_fault);
+        timing_value(" spi=",t->spi_error); timing_value(" flow=",t->flow);
+    }
+    --timing_manual;
+    end_line();
+}
+#endif
 static void make_status(void)
 {
+#if GW_ENABLE_MOTOR_SPI && THREE_BOARD_IP570_DRIVE
+    sent=length=0U; text("F ");
+    number(g_gateway_records.first_error);
+    text(" "); number(g_gateway_business_records.fault_phase);
+    text(" "); number(g_motor_test.completed);
+    text(" "); number(g_gateway_business_records.pending_mask);
+    text(" "); number(g_motor_test.m_fault);
+    end_line(); last_error=g_gateway_records.first_error;
+#else
     uint32_t status=g_gateway_records.status;
     unsigned phase=status==GW_FAIL?g_gateway_business_records.fault_phase:g_gateway_business_records.phase;
     sent=length=0U;
@@ -63,7 +155,11 @@ static void make_status(void)
         if (status==GW_FAIL) { text(g_gateway_records.first_error<=3U?"INIT FAIL":"FAIL"); }
         else if (status==GW_PASS) { text("PASS"); }
         else if (g_gateway_records.public_completed==0U && phase<=GW_FLOW_READY) {
+#if GW_ENABLE_MOTOR_SPI
+            text(phase==GW_FLOW_READY?(MotorTest_KeyReady()?"READY":"WAIT_M"):"STARTUP");
+#else
             text(phase==GW_FLOW_READY?"READY":"STARTUP");
+#endif
         } else { text("RUN"); }
         text(" stage="); text(phase_name(phase));
         text(" done="); number(g_gateway_records.public_completed);
@@ -71,9 +167,11 @@ static void make_status(void)
         if (status==GW_FAIL) { text(" pending="); number(g_gateway_business_records.pending_mask); }
     }
     end_line();
+    last_error=g_gateway_records.first_error;
     last_status=status; last_phase=g_gateway_business_records.phase;
-    last_done=g_gateway_records.public_completed; last_error=g_gateway_records.first_error;
+    last_done=g_gateway_records.public_completed;
     last_tick=g_gateway_ms;
+#endif
 }
 static int make_progress(void)
 {
@@ -81,14 +179,226 @@ static int make_progress(void)
         "CONNECTING P2", "P2 CONNECTION COMPLETE", "P1-P2 HANDSHAKE COMPLETE",
         "BUSINESS PREPARATION COMPLETE; READY; SEND S", "REPLAY STARTED", "REPLAY COMPLETE",
         "RUN COMPLETE: PASS", "RUN COMPLETE: FAIL", "STARTUP RETRY; WAITING FOR BOARDS",
-        "INIT OK; AUTO CONNECT"};
+        "INIT OK; AUTO CONNECT", "M SPI HANDSHAKE COMPLETE; MOTOR DISABLED",
+        "DRIVE ACTIVE; REAL PWM ACKNOWLEDGED", "M KEY START ACCEPTED; CHECKING LINKS",
+        "STARTUP RETRY; WAITING FOR BOARDS"};
     unsigned event=Records_NextProgress();
+#if GW_ENABLE_MOTOR_SPI && THREE_BOARD_IP570_DRIVE
+    while (event==PROGRESS_KEY_START || event==PROGRESS_REPLAY_COMPLETE) {
+        event=Records_NextProgress();
+    }
+#endif
     if (!event || event>=sizeof(messages)/sizeof(messages[0])) { return 0; }
-    sent=length=0U; text("G "); text(messages[event]);
-    if (event==PROGRESS_INIT) { text("; READY=PA"); number(GW_P2_READY_PIN_NUMBER); text(" SPI2="); number(GW_SPI2_HZ); }
+    sent=length=0U; text("G ");
+#if GW_ENABLE_MOTOR_SPI
+    if (event==PROGRESS_PREPARED) {
+        text(THREE_BOARD_IP570_DRIVE?"FOUR BOARDS READY; PRESS M KEY PA5":"FOUR BOARDS READY; SEND S");
+#if THREE_BOARD_IP570_VENDOR_MATCH == 8
+        text("; QX26480 R=5.21 S=0.15 M-FF520mV 12V");
+#elif THREE_BOARD_IP570_VENDOR_MATCH == 7
+        text("; QX22500 R=3 S=0.15 M-FF520mV 12V");
+#elif THREE_BOARD_IP570_VENDOR_MATCH == 6
+        text("; QX19500 R=3 S=0.15 M-FF520mV 12V");
+#elif THREE_BOARD_IP570_VENDOR_MATCH == 5
+        text("; QX22000 12V REQUEST ONLY OBS19.8 R4");
+#elif THREE_BOARD_IP570_VENDOR_MATCH == 4
+        text("; QX22000 12V REQUEST ONLY OBS24");
+#elif THREE_BOARD_IP570_VENDOR_MATCH == 3
+        text("; QX22000 12V REQUEST ONLY");
+#elif THREE_BOARD_IP570_VENDOR_MATCH == 2
+        text("; VENDOR VOLTAGE MATCH QX22000");
+#elif THREE_BOARD_IP570_VENDOR_MATCH
+        text("; VENDOR VOLTAGE MATCH");
+#elif THREE_BOARD_IP570_QOMEGA400_S4
+        text("; QX22000 QW400 R=3 S=4");
+#elif THREE_BOARD_IP570_S4
+        text("; QX22000 R=3 S=4");
+#elif THREE_BOARD_IP570_QX20000
+        text("; QX20000 R=3 S=6");
+#elif THREE_BOARD_IP570_QX24000_R32
+        text("; QX24000 R=3.2 S=6");
+#elif THREE_BOARD_IP570_QX38000
+        text("; QX38000");
+#elif THREE_BOARD_IP570_VENDOR_AUG
+        text("; VENDOR AUG S=0");
+#if MR_LOW_SPEED_COMP
+        text(" LOWSPEED");
+#endif
+#elif MR_LOW_SPEED_COMP
+        text("; QX22000 LOWSPEED");
+#endif
+#if GW_DEADZONE_TRIM
+        text("; QX22000 S=6 DEADZONE");
+#endif
+#if THREE_BOARD_IP570_S0
+        text("; S=0");
+#endif
+    }
+    else
+#endif
+    { text(messages[event]); }
+#if GW_ENABLE_MOTOR_SPI && THREE_BOARD_IP570_DRIVE
+    if (event==PROGRESS_LINK_RETRY) {
+        GatewayBootIssue retry=GatewayLinks_BootRetry();
+        text(" cause="); text(retry.event);
+        timing_value(" peer=",retry.port);
+        timing_value(" stage=",retry.stage);
+        timing_value(" state=",retry.state);
+        timing_value(" error=",retry.error);
+    } else if (event==PROGRESS_RETRY) {
+        text(" cause="); text(g_motor_startup_retry);
+    }
+#endif
+    if (event==PROGRESS_INIT) {
+#if THREE_BOARD_IP570_SHADOW
+#if THREE_BOARD_IP570_DRIVE
+#if THREE_BOARD_IP570_STATE3
+#if THREE_BOARD_IP570_BDF2
+        text("; BDF2 D10; CSV6 Q16 APPLIED REQ VBUS; PA5; UART2=");
+#elif MR_LOW_SPEED_COMP
+        text("; IP570 D10; CSV5 Q16; PA5; UART2=");
+#elif GW_DEADZONE_TRIM
+        text("; IP570 D10; CSV5 Q16 DZ; PA5; UART2=");
+#elif GW_STATE3_FULL_TRACE
+        text("; IP570 D10; CSV4 MM DEGx100 Vx10; PA5; UART2=");
+#else
+        text("; IP570 D10; CSV2; PA5; UART2=");
+#endif
+        number(GW_USART2_BAUD);
+#if GW_POSITION_INTEGRAL
+        text("; POS-I");
+#endif
+#else
+        text("; IP570 D10; CSV13; PA5");
+#endif
+#else
+        text("; IP570 LIVE INPUT; MOTOR DISABLED");
+#endif
+#endif
+        text("; READY=PA"); number(GW_P2_READY_PIN_NUMBER); text(" SPI2="); number(GW_SPI2_HZ);
+        text(" STEPS="); number(THREE_RUN_STEPS); text(" PERIOD_MS=");
+#if GW_ENABLE_MOTOR_SPI
+        number(MR_PERIOD_US/1000U);
+#else
+        number(GW_TEST_PERIOD_MS);
+#endif
+#if THREE_BOARD_IP570
+        text(" PROFILE=IP570-V");
+#endif
+#if THREE_BOARD_IP570_VENDOR_MATCH == 8
+        text("; QX26480 R=5.21 S=0.15 M-FF520mV 12V");
+#elif THREE_BOARD_IP570_VENDOR_MATCH == 7
+        text("; QX22500 R=3 S=0.15 M-FF520mV 12V");
+#elif THREE_BOARD_IP570_VENDOR_MATCH == 6
+        text("; QX19500 R=3 S=0.15 M-FF520mV 12V");
+#elif THREE_BOARD_IP570_VENDOR_MATCH == 5
+        text("; QX22000 12V REQUEST ONLY OBS19.8 R4");
+#elif THREE_BOARD_IP570_VENDOR_MATCH == 4
+        text("; QX22000 12V REQUEST ONLY OBS24");
+#elif THREE_BOARD_IP570_VENDOR_MATCH == 3
+        text("; QX22000 12V REQUEST ONLY");
+#elif THREE_BOARD_IP570_VENDOR_MATCH == 2
+        text("; VENDOR VOLTAGE MATCH QX22000");
+#elif THREE_BOARD_IP570_VENDOR_MATCH
+        text("; VENDOR VOLTAGE MATCH");
+#elif THREE_BOARD_IP570_QOMEGA400_S4
+        text("; QX22000 QW400 R=3 S=4");
+#elif THREE_BOARD_IP570_S4
+        text("; QX22000 R=3 S=4");
+#endif
+    }
     end_line();
     return 1;
 }
+#if GW_ENABLE_MOTOR_SPI && THREE_BOARD_IP570_DRIVE
+#if GW_STATE3_DISPLAY_TRACE
+static void trace_fixed3(int64_t milli)
+{
+    uint64_t magnitude=(uint64_t)(milli<0?-milli:milli);
+    unsigned fraction=(unsigned)(magnitude%1000U);
+    text(milli<0?",-":",");
+    number((uint32_t)(magnitude/1000U));
+    text(".");
+    if (fraction<100U) { text("0"); }
+    if (fraction<10U) { text("0"); }
+    number(fraction);
+}
+static int64_t trace_scale_q16(int32_t value, int32_t scale)
+{
+    int64_t scaled=(int64_t)value*scale;
+    return (scaled+(scaled<0?-32768:32768))/65536;
+}
+#else
+static void trace_number(int32_t value)
+{
+    text(","); signed_number(value);
+}
+#endif
+static int make_trace(void)
+{
+    uint32_t count=g_motor_test.completed;
+    unsigned slot;
+    const volatile MotorTrace *trace;
+    if (logged_session!=(uint32_t)g_motor_test.session) {
+        logged_session=(uint32_t)g_motor_test.session; logged_steps=0U;
+    }
+    if (logged_steps>=count || g_gateway_business_records.phase==GW_FLOW_ROUND ||
+        g_gateway_business_records.phase==GW_FLOW_APPLY) { return 0; }
+    if (count-logged_steps>24U) {
+        sent=length=0U; text("G LOG GAP "); number(count-logged_steps-24U); end_line();
+        logged_steps=count-24U;
+        return 1;
+    }
+    slot=logged_steps%24U;
+    if (!g_motor_test.ready_ms[slot] && logged_steps+1U<MR_MAX_STEPS &&
+        g_gateway_records.status!=GW_FAIL) { return 0; }
+    trace=&g_motor_test.trace[slot];
+    sent=length=0U;
+    number(logged_steps+1U);
+#if GW_STATE3_DISPLAY_TRACE
+    trace_fixed3(trace_scale_q16(g_motor_test.y[slot][0],1000000)); /* mm */
+    trace_fixed3(trace_scale_q16(g_motor_test.y[slot][1],5729578)); /* deg x 100 */
+    trace_fixed3(trace->applied_deci_mv); /* V x 10 */
+#elif THREE_BOARD_IP570_STATE3
+#if GW_STATE3_FULL_TRACE
+    trace_number(g_motor_test.y[slot][0]);
+    trace_number(g_motor_test.y[slot][1]);
+#endif
+    trace_number(trace->applied_mv);
+#if THREE_BOARD_IP570_BDF2
+    trace_number((int32_t)(g_motor_test.u[slot]*1000/INT64_C(4294967296)));
+    trace_number(trace->bdf2_supply_mv);
+#endif
+#if MR_LOW_SPEED_COMP
+    trace_number((int32_t)trace->low_speed_trim_q14*1000/16384);
+#endif
+#if GW_DEADZONE_TRIM
+    trace_number(trace->dz_trim_mv);
+#endif
+#else
+    trace_number((int32_t)((int64_t)g_motor_test.y[slot][0]*1000/65536));
+    trace_number((int32_t)((int64_t)g_motor_test.y[slot][1]*57295780/65536000));
+    trace_number((int32_t)((int64_t)trace->velocity[0]*1000/65536));
+    trace_number((int32_t)((int64_t)trace->velocity[1]*57295780/65536000));
+    trace_number((int32_t)((int64_t)trace->difference[0]*1000/65536));
+    trace_number((int32_t)((int64_t)trace->difference[1]*57295780/65536000));
+    trace_number((int32_t)(g_motor_test.u[slot]*1000/INT64_C(4294967296)));
+    trace_number(trace->applied_mv); trace_number(trace->pwm); trace_number(trace->supply_mv);
+    trace_number((int32_t)(g_motor_test.u[slot]*1000/INT64_C(4294967296))-trace->applied_mv);
+    trace_number(trace->limit_flags);
+#endif
+    line[length++]='\n';
+    ++logged_steps;
+    return 1;
+}
+void USART1_IRQHandler(void)
+{
+    if ((USART1->CR1&(1U<<7)) && (USART1->SR&USART_SR_TXE)) {
+        if (sent<length) { USART1->DR=(uint8_t)line[sent++]; }
+        if (sent==length) { USART1->CR1 &= ~(1U<<7); }
+    }
+}
+#endif
 static void make_legacy_status(void)
 {
     static const char hex[]="0123456789abcdef";
@@ -112,33 +422,115 @@ void USART1Debug_Poll(void)
         uint8_t command=(uint8_t)USART1->DR;
         if (!(sr & (USART_SR_ORE|USART_SR_FE|USART_SR_NE))) {
             if (command=='D' && !Records_ExportBusy() && Records_ExportStart()==0) {
+#if GW_ENABLE_MOTOR_SPI && THREE_BOARD_IP570_DRIVE
+                USART1->CR1 &= ~(1U<<7);
+#endif
                 /* An already shifted text prefix may still be on the wire.
                  * The PC collector synchronizes on GDUMP001 before the packet. */
                 quiet=1U; sent=length=manual=start_reply=0U;
             }
-#if GW_TEST_THREE_BOARD
+#if GW_TEST_THREE_BOARD && !GW_ENABLE_MOTOR_SPI
             if (command=='S' && !Records_ExportBusy()) {
                 start_result=ThreeBoardTest_Start(g_gateway_ms);
                 start_reply=1U; quiet=0U;
             }
 #endif
+#if GW_ENABLE_MOTOR_SPI
+            if (command=='S' && !THREE_BOARD_IP570_DRIVE && !Records_ExportBusy()) {
+                start_result=MotorTest_Start(g_gateway_ms);
+                start_reply=1U; quiet=0U;
+            }
+            if (command=='m' && !Records_ExportBusy()) { motor_manual=1U; }
+#if THREE_BOARD_IP570_DRIVE
+            if (command=='t' && !Records_ExportBusy()) { timing_manual=3U; }
+            if (command=='b' && !Records_ExportBusy() && !g_motor_test.ready &&
+                g_motor_test.phase==0U) { startup_manual=1U; }
+#endif
+#endif
             if (command=='d' && !Records_ExportBusy()) { manual=1U; }
         }
     }
     if (!Records_ExportBusy() && sent==length) {
+#if GW_ENABLE_MOTOR_SPI && THREE_BOARD_IP570_DRIVE
+        if (timing_manual) { make_timing(); }
+        else if (startup_manual) {
+            GatewayBootIssue issue=GatewayLinks_BootIssue();
+            GatewayBootIssue lost=GatewayLinks_FirstReadyLoss();
+            sent=length=0U; startup_manual=0U;
+            text("G BOOT retry="); text(g_motor_startup_retry);
+            timing_value(" flow=",Gateway_State());
+            timing_value(" stage=",GatewayLinks_BootStage());
+            text(" link="); text(issue.event?issue.event:"none");
+            timing_value(" link_stage=",issue.stage);
+            timing_value(" peer=",issue.port);
+            timing_value(" state=",issue.state);
+            timing_value(" error=",issue.error);
+            text(" lost_link="); text(lost.event?lost.event:"none");
+            timing_value(" lost_peer=",lost.port);
+            timing_value(" lost_state=",lost.state);
+            timing_value(" lost_error=",lost.error);
+            end_line();
+        }
+        else
+#endif
+#if GW_ENABLE_MOTOR_SPI
+        if (motor_manual) {
+            sent=length=0U; motor_manual=0U;
+            text("MOTOR");
+#if THREE_BOARD_IP570_DRIVE
+            text(" start=MKEY");
+#endif
+            text(" phase="); number(g_motor_test.phase);
+            text(" ready="); number(g_motor_test.ready);
+            text(" key_ready="); number(MotorTest_KeyReady());
+            text(" err="); number(g_motor_test.error);
+            text(" count="); number(g_motor_test.completed);
+            text(" preview="); number(g_motor_test.previews);
+            text(" init="); number(g_motor_test.initial_preview);
+#if !THREE_BOARD_IP570_DRIVE
+            text(" sync_ms="); number(g_motor_test.initial_sync_ms);
+#endif
+            text(" mfault="); number(g_motor_test.m_fault);
+            text(" mstate="); number(g_motor_test.m_state);
+            text(" adc="); number(g_motor_test.m_adc_detail&255U);
+            text(" dma_left="); number((g_motor_test.m_adc_detail>>8)&255U);
+            text(" adc2_sr="); number(g_motor_test.m_adc_detail>>16);
+            text(" profile="); number(g_motor_test.profile);
+            text(" spi_err="); number(g_gm.error);
+            text(" frames="); number(g_gm.transactions);
+#if !THREE_BOARD_IP570_DRIVE
+            text(" rearm_us="); number(g_gm.max_rearm_us);
+#endif
+            end_line();
+        } else
+#endif
         if (start_reply) {
             sent=length=0U; text(start_result==0?"G START ACCEPTED; CHECKING LINKS":"G START REJECTED; WAIT FOR READY"); end_line(); start_reply=0U;
         } else if (manual) { make_legacy_status(); manual=0U; }
+#if GW_ENABLE_MOTOR_SPI && THREE_BOARD_IP570_DRIVE
+        else if (GW_ENABLE_AUTO_PROGRESS && !quiet && make_trace()) { }
+        else if (GW_ENABLE_AUTO_PROGRESS && !quiet && make_progress()) { }
+        else if (GW_ENABLE_AUTO_PROGRESS && !quiet && g_gateway_records.status==GW_FAIL &&
+                 last_error!=g_gateway_records.first_error) { make_status(); }
+#else
         else if (GW_ENABLE_AUTO_PROGRESS && !quiet && make_progress()) { /* Preserve each milestone. */ }
         else if (GW_ENABLE_AUTO_PROGRESS && !quiet && (last_status!=g_gateway_records.status ||
             last_phase!=g_gateway_business_records.phase || last_done!=g_gateway_records.public_completed ||
-            last_error!=g_gateway_records.first_error) &&
+            last_error!=g_gateway_records.first_error
+            ) &&
             (last_status==~0U || (uint32_t)(g_gateway_ms-last_tick)>=250U)) { make_status(); }
+#endif
     }
     if (USART1->SR & USART_SR_TXE) {
         uint8_t byte;
         if (Records_ExportNext(&byte)) { USART1->DR=byte; }
-        else if (sent<length) { USART1->DR=(uint8_t)line[sent++]; }
+        else if (sent<length) {
+#if GW_ENABLE_MOTOR_SPI && THREE_BOARD_IP570_DRIVE
+            USART1->CR1 |= 1U<<7;
+#else
+            USART1->DR=(uint8_t)line[sent++];
+#endif
+        }
     }
 #endif
 }

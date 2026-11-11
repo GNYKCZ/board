@@ -36,6 +36,7 @@ def config_variant(mode):
 def host_build(name, sources, includes, shared=False):
     output = OUT / (name + (".dll" if shared else ".exe"))
     subprocess.run([str(CC), "-std=c99", "-O2", "-Wall", "-Wextra", "-Werror",
+                    "-DTHREE_BOARD_LONG_RUN=0",
                     *(["-shared"] if shared else []),
                     *[arg for path in includes for arg in ("-I", str(path))],
                     *map(str, sources), "-o", str(output)], check=True, env=ENV)
@@ -196,17 +197,18 @@ def check_adapters():
 def check_arm():
     project = ET.parse(GATEWAY / "G.uvprojx")
     targets = project.findall("./Targets/Target")
-    assert len(targets) == 1 and targets[0].findtext("TargetName") == "G"
-    target = targets[0]
+    assert {t.findtext("TargetName") for t in targets} == {"G", "G4096", "GM4096", "GM_IP570"}
+    target = next(t for t in targets if t.findtext("TargetName") == "G4096")
     paths = [(GATEWAY / file.text.replace("\\", "/")).resolve()
              for file in target.findall(".//Groups//FilePath")]
-    assert all(path.is_relative_to(GATEWAY) and path.is_file() for path in paths)
+    assert all(path.is_relative_to(BOARD) and path.is_file() for path in paths)
     assert sum(bool(re.search(r"\bint\s+main\s*\(", path.read_text(errors="replace")))
                for path in paths if path.suffix == ".c") == 1
     assert {path.resolve() for path in GATEWAY.rglob("*.uvprojx")} == {GATEWAY / "G.uvprojx"}
     includes = [GATEWAY / part.replace("\\", "/")
                 for part in target.findtext(".//Cads/VariousControls/IncludePath").split(";")]
-    defines = target.findtext(".//Cads/VariousControls/Define").split(",")
+    defines = [d for d in target.findtext(".//Cads/VariousControls/Define").split(",")
+               if not d.startswith("THREE_BOARD_LONG_RUN=")]
     toolchain = Path(os.environ.get("BOARD_ARMCC", "D:/Keil_v5/ARM/ARMCC"))
 
     def run(tool, *args):
@@ -270,9 +272,14 @@ def check_arm():
 
 
 if __name__ == "__main__":
+    import argparse
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--arm-only",action="store_true",help="Validate current Keil source targets; skip historical client fixtures")
+    args=parser.parse_args()
     OUT.mkdir(parents=True, exist_ok=True)
-    check_host()
-    check_adapters()
+    if not args.arm_only:
+        check_host()
+        check_adapters()
     from check_gateway_io import check as check_io
     check_io()
     check_arm()

@@ -24,11 +24,16 @@ static inline void __DSB(void) {}
     (OUT/"stm32f10x_exti.h").write_text('#include "stm32f10x.h"\n')
     cc=Path(os.environ.get("BOARD_HOST_CC","D:/mingw64/bin/gcc.exe"))
     env=dict(os.environ,PATH=str(cc.parent)+os.pathsep+os.environ.get("PATH",""))
-    output=OUT/"peer_spi2.exe"
-    subprocess.run([str(cc),"-std=c99","-O2","-Wall","-Wextra","-Werror","-Wno-pointer-to-int-cast",
-        "-I",str(OUT),"-I",str(BOARD/"Platform"),"-I",str(BOARD/"Gateway/PROTOCOL"),"-I",str(BOARD/"Common"),str(BOARD/"Platform/peer_spi2.c"),
-        str(BOARD/"tests/peer_spi2_io_host.c"),"-o",str(output)],check=True,env=env)
-    subprocess.run([str(output)],check=True,env=env)
+    for profile, defines in (
+        ("default", ()),
+        ("state3", ("-DTHREE_BOARD_IP570_DRIVE=1", "-DTHREE_BOARD_IP570_STATE3=1")),
+    ):
+        output=OUT/f"peer_spi2-{profile}.exe"
+        subprocess.run([str(cc),"-std=c99","-O2","-Wall","-Wextra","-Werror","-Wno-pointer-to-int-cast",
+            *defines,"-I",str(OUT),"-I",str(BOARD/"Platform"),"-I",str(BOARD/"Gateway/PROTOCOL"),
+            "-I",str(BOARD/"Common"),str(BOARD/"Platform/peer_spi2.c"),
+            str(BOARD/"tests/peer_spi2_io_host.c"),"-o",str(output)],check=True,env=env)
+        subprocess.run([str(output)],check=True,env=env)
 
 if __name__=="__main__":
     main()

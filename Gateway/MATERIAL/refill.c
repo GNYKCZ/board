@@ -22,16 +22,17 @@ unsigned refill_space(const MaterialRefill *cache)
 
 int refill_store(MaterialRefill *cache, uint64_t step, const RuntimeCorrection *material)
 {
-    uint8_t bytes[REFILL_BYTES];
     unsigned i;
     RefillSlot *slot = slot_for(cache, step);
     if (material == NULL || step != cache->next_generate || step >= cache->end || slot->state) { return -1; }
-    for (i = 0U; i < 13U; ++i) {
+    for (i = 0U; i < SC_CORRECTION_WORDS; ++i) {
         const FieldElement *value = i < SC_ROWS ? &material->w[i] :
                                     &material->masks[(i - SC_ROWS) / 2U][(i - SC_ROWS) & 1U];
-        if (field_to_bytes_be(bytes + i * FIELD_BYTES, value) != FIELD_OK) { return -1; }
+        if (field_to_bytes_be(slot->bytes + i * FIELD_BYTES, value) != FIELD_OK) {
+            memset(slot, 0, sizeof(*slot));
+            return -1;
+        }
     }
-    memcpy(slot->bytes, bytes, sizeof(bytes));
     slot->step = step;
     slot->state = 1U;
     ++cache->next_generate;
@@ -43,7 +44,7 @@ int refill_encode_fragment(const MaterialRefill *cache, const uint8_t binding[32
     const RefillSlot *slot = &cache->slots[(unsigned)(cache->next_send % REFILL_SLOTS)];
     if (cache->awaiting_credit || cache->next_send >= cache->end ||
         cache->next_send < cache->base || cache->next_send - cache->base >= REFILL_SLOTS ||
-        slot->state != 1U || slot->step != cache->next_send || cache->fragment >= 4U) { return -1; }
+        slot->state != 1U || slot->step != cache->next_send || cache->fragment >= SC_REFILL_FRAGMENTS) { return -1; }
     return wire_p2_compact_encode(out, WIRE_P2_COMPACT_MAX_BYTES, binding, (uint8_t)(WIRE_P2_COMPACT_FRAGMENT + cache->fragment),
                                   slot->step, slot->bytes + cache->fragment * REFILL_CHUNK, REFILL_CHUNK);
 }
@@ -52,8 +53,8 @@ int refill_fragment_sent(MaterialRefill *cache)
 {
     RefillSlot *slot = slot_for(cache, cache->next_send);
     if (cache->awaiting_credit || slot->state != 1U || slot->step != cache->next_send ||
-        cache->fragment >= 4U || cache->stock + cache->provisional >= REFILL_SLOTS) { return -1; }
-    if (++cache->fragment == 4U) {
+        cache->fragment >= SC_REFILL_FRAGMENTS || cache->stock + cache->provisional >= REFILL_SLOTS) { return -1; }
+    if (++cache->fragment == SC_REFILL_FRAGMENTS) {
         cache->fragment = 0U;
         slot->state = 2U;
         ++cache->next_send;

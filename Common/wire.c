@@ -1,20 +1,20 @@
 #include "wire.h"
 #include <string.h>
 
-/* 首版固定 n=4, m=2, p=1，每个残基16字节。 */
+/* Application frame lengths follow the selected control profile. */
 static int value_count(uint8_t tag, WireRole sender, WireRole recipient)
 {
     int sender_is_peer = sender == WIRE_P1 || sender == WIRE_P2;
     int recipient_is_peer = recipient == WIRE_P1 || recipient == WIRE_P2;
     if (tag == WIRE_INPUT && sender == WIRE_CLIENT && recipient_is_peer) {
-        return recipient == WIRE_P2 ? 15 : 2;
+        return recipient == WIRE_P2 ? SC_INPUT + SC_CORRECTION_WORDS : SC_INPUT;
     }
     if (tag == WIRE_OUTPUT && sender_is_peer && recipient == WIRE_CLIENT) { return 1; }
     if (!sender_is_peer || !recipient_is_peer || sender == recipient) { return -1; }
     switch (tag) {
-    case WIRE_PREFIX: return 34;
+    case WIRE_PREFIX: return SC_PREFIX_WORDS;
     case WIRE_SUFFIX: return 2;
-    case WIRE_TRUNCATION: return sender == WIRE_P2 ? 4 : -1;
+    case WIRE_TRUNCATION: return sender == WIRE_P2 ? (int)SC_STATE : -1;
     case WIRE_READY: return 0;
     default: return -1;
     }

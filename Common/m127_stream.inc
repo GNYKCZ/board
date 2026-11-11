@@ -1,4 +1,5 @@
-/* M127 v1 material stream. Included by wire_identity.c to share SHA256. */
+/* P25519 v1 material stream. Included by wire_identity.c to share SHA256. */
+#include "control_dimensions.h"
 #include <string.h>
 
 static uint32_t read_le(const uint8_t *p)
@@ -64,7 +65,7 @@ int wire_m127_key(uint8_t out[32],const uint8_t root[32],const uint8_t session[3
 }
 int wire_seed_stream_init_id(WireSeedStream *s,const uint8_t key[32],uint64_t step,unsigned id)
 {
-    static const unsigned counts[]={0,49,36,2,0,34}; unsigned i;
+    static const unsigned counts[]={0,SC_P1_WORDS,SC_UV_WORDS,SC_INPUT,0,SC_PREFIX_WORDS}; unsigned i;
     if (!s) { return -1; }
     memset(s,0,sizeof(*s)); s->failed=1U;
     if (!key || id<1U || id>5U || (id==5U && step!=0U)) { return -1; }
@@ -81,13 +82,18 @@ int wire_seed_read(WireSeedStream *s,uint8_t *out,unsigned count)
     unsigned i;
     if (!s || !out || s->failed) { return -1; }
     if (count>s->max_blocks*64U-s->bytes) { s->failed=1U; return -1; }
-    for (i=0;i<count;++i) {
+    i=0U;
+    while (i<count) {
+        unsigned amount;
         if (s->used==64U) {
             if (!s->counter || s->counter>s->max_blocks) { s->failed=1U; return -1; }
             if (wire_chacha_block(s->block,s->key,s->nonce,s->counter++)!=0) { s->failed=1U; return -1; }
             s->used=0U;
         }
-        out[i]=s->block[s->used++]; ++s->bytes;
+        amount=64U-s->used;
+        if (amount>count-i) { amount=count-i; }
+        memcpy(out+i,s->block+s->used,amount);
+        i+=amount; s->used+=amount; s->bytes+=amount;
     }
     return 0;
 }
@@ -111,11 +117,11 @@ int wire_seed_attempt(WireSeedStream *s,enum WireSeedLabel label,uint32_t index,
 {
     unsigned expected;
     if (!s || !out || s->failed) { return -1; }
-    if ((label==WIRE_SEED_U && index>=30U) || (label==WIRE_SEED_V && index>=6U) ||
-        (label==WIRE_SEED_W && index>=5U) || ((label==WIRE_SEED_R || label==WIRE_SEED_R_PRIME) && index>=4U) ||
+    if ((label==WIRE_SEED_U && index>=SC_MATRIX_WORDS) || (label==WIRE_SEED_V && index>=SC_INNER) ||
+        (label==WIRE_SEED_W && index>=SC_ROWS) || ((label==WIRE_SEED_R || label==WIRE_SEED_R_PRIME) && index>=SC_STATE) ||
         (unsigned)label>WIRE_SEED_R_PRIME) { s->failed=1U; return -1; }
-    expected=label==WIRE_SEED_U?index:label==WIRE_SEED_V?30U+index:label==WIRE_SEED_W?36U+index:
-             41U+2U*index+(label==WIRE_SEED_R_PRIME?1U:0U);
+    expected=label==WIRE_SEED_U?index:label==WIRE_SEED_V?SC_MATRIX_WORDS+index:label==WIRE_SEED_W?SC_UV_WORDS+index:
+             SC_UV_WORDS+SC_ROWS+2U*index+(label==WIRE_SEED_R_PRIME?1U:0U);
     if ((s->id!=1U && s->id!=2U) || expected!=s->fields || retry!=s->retry) { s->failed=1U; return -1; }
     return wire_seed_field(s,out);
 }

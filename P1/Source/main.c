@@ -1,4 +1,5 @@
-/* Last modified: 2026-11-06 12:58 +08:00. P25519 three-board public replay. */
+/* Last modified: 2026-11-06 22:05:43 UTC+8. M127 finite 4096-step runtime and preparation port. */
+/* Last modified: 2026-11-06 21:22 +08:00. P25519 O1, event-safe polling, concurrent refill, cycle/wall metrics. */
 #include "board.h"
 #include "oled.h"
 #include "field.h"
@@ -6,6 +7,7 @@
 #include "board_transport.h"
 #include "test_records.h"
 #include "peer_service.h"
+#include "../../Common/run_events.h"
 
 int main(void)
 {
@@ -26,7 +28,9 @@ int main(void)
         PeerService_Init();
     }
     for (;;) {
+        uint32_t observed = g_run_event_epoch;
         int work=0;
+        test_records_metric_max(&g_test_records, PEER_METRIC_IRQ_POLL, RunEvents_TakeLatency(), g_peer_service.row+1U);
         if (g_board.initialized) {
             work=PeerService_Poll();
         }
@@ -43,6 +47,6 @@ int main(void)
         }
         OLED_StatusPoll();
 #endif
-        if (!work) { __WFI(); }
+        RunEvents_Idle(observed, work);
     }
 }

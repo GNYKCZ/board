@@ -25,5 +25,7 @@ int client_dealer_begin(ClientDealer *job, const DealerSeed seeds[2],
 /* Bounded slice: <=one candidate block plus one 6-product row; final slice reads 64B. */
 int client_dealer_poll(ClientDealer *job);
 int client_dealer_take(ClientDealer *job, RuntimeCorrection *out);
+/* Borrowed until clear/take. Only available after a complete successful group. */
+const RuntimeCorrection *client_dealer_peek(const ClientDealer *job);
 void client_dealer_clear(ClientDealer *job);
 #endif

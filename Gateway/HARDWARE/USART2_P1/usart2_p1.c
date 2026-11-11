@@ -138,7 +138,7 @@ void GatewayUart2_RxIRQ(void)
 {
     uint32_t flags = DMA1->ISR;
     if (flags & DMA_ISR_TEIF6) { fault(GW_UART_DMA); return; }
-    DMA1->IFCR = DMA_IFCR_CGIF6;
+    DMA1->IFCR = flags & (DMA_IFCR_CTCIF6 | DMA_IFCR_CHTIF6 | DMA_IFCR_CTEIF6);
     if ((flags & DMA_ISR_TCIF6) && g_gateway_uart_rx == GW_UART_ACTIVE) {
         stop_dma(DMA1_Channel6);
         USART2->CR3 &= ~(uint32_t)USART_CR3_DMAR;
@@ -150,7 +150,7 @@ void GatewayUart2_TxIRQ(void)
 {
     uint32_t flags = DMA1->ISR;
     if (flags & DMA_ISR_TEIF7) { fault(GW_UART_DMA); return; }
-    DMA1->IFCR = DMA_IFCR_CGIF7;
+    DMA1->IFCR = flags & (DMA_IFCR_CTCIF7 | DMA_IFCR_CHTIF7 | DMA_IFCR_CTEIF7);
     if ((flags & DMA_ISR_TCIF7) && g_gateway_uart_tx == GW_UART_ACTIVE) {
         stop_dma(DMA1_Channel7);
         USART2->CR3 &= ~(uint32_t)USART_CR3_DMAT;

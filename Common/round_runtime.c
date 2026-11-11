@@ -141,11 +141,11 @@ int runtime_input_p2(RoundRuntime *rt, uint64_t step, const FieldElement values[
     return input_values(rt, values, correction, tx, cap, written);
 }
 
-static int stage_matrix(RoundRuntime *rt, const FieldElement peer[SC_INPUT])
+static int stage_matrix(RoundRuntime *rt, FieldElement scratch[SC_PREFIX_WORDS])
 {
-    FieldElement raw[SC_ROWS], scratch[2U*SC_STATE];
+    FieldElement raw[SC_ROWS];
     unsigned i;
-    if (sc_finish(&rt->compute.matrix, peer, raw) != 0) { return fail(rt); }
+    if (sc_finish(&rt->compute.matrix, scratch, raw) != 0) { return fail(rt); }
     for (i = 0; i < SC_STATE; ++i) {
         scratch[i] = rt->masks[i][0];
         scratch[SC_STATE + i] = rt->masks[i][1];
@@ -156,6 +156,7 @@ static int stage_matrix(RoundRuntime *rt, const FieldElement peer[SC_INPUT])
                          scratch + SC_STATE) != 0) {
         return fail(rt);
     }
+    memset(scratch, 0, 2U * SC_STATE * sizeof(FieldElement));
     memset(rt->masks, 0, sizeof(rt->masks));
     rt->output = raw[SC_STATE];
     rt->phase = TRUNCATION;
@@ -200,7 +201,7 @@ int runtime_peer(RoundRuntime *rt, const uint8_t *rx, size_t len)
         if (sc_open_prefix(&rt->compute.matrix, scratch) != 0) { return fail(rt); }
         rt->phase = INPUT;
         return 0;
-    case WIRE_SUFFIX: return stage_matrix(rt,scratch);
+    case WIRE_SUFFIX: return stage_matrix(rt, scratch);
     case WIRE_TRUNCATION:
         if (sc_trunc_finish(&rt->compute.truncation, scratch, rt->pending) != 0) {
             return fail(rt);

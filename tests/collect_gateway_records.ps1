@@ -1,6 +1,7 @@
 param(
     [Parameter(Mandatory=$true)][string]$Port,
-    [Parameter(Mandatory=$true)][string]$OutPath
+    [Parameter(Mandatory=$true)][string]$OutPath,
+    [switch]$LongRun
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'gateway_packet_reader.ps1')
@@ -48,5 +49,7 @@ try {
 if ($reader.Received -ne $reader.Packet.Length) { throw "Incomplete G export ($($reader.Received) bytes). Raw stream retained in $capturePath" }
 $workspace = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 $python = Join-Path $workspace 'secure_pid_hvac\.venv\Scripts\python.exe'
-& $python (Join-Path $PSScriptRoot 'archive_gateway_records.py') --packet $packetPath --out $archivePath
+$sessionName = if ($LongRun) { 'three_session_long.json' } else { 'three_session.json' }
+$sessionPath = Join-Path (Split-Path $PSScriptRoot -Parent) "Gateway\TEST\$sessionName"
+& $python (Join-Path $PSScriptRoot 'archive_gateway_records.py') --packet $packetPath --out $archivePath --session $sessionPath
 exit $LASTEXITCODE

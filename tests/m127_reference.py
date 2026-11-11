@@ -70,11 +70,11 @@ def hkdf(ikm, salt, info, length=32):
     return result[:length]
 
 
-def controller_digest(matrix, initial):
+def controller_digest(matrix, initial, *, period_us=PROFILE["period_us"]):
     # 固定16字节有符号二补码用于语义摘要；线上份额仍是规范残基大端。
     if len(matrix) != 30 or len(initial) != 4:
         raise ContractError("CONTROLLER_SHAPE")
-    body = struct.pack("<IBBB", PROFILE["period_us"], 4, 2, 1)
+    body = struct.pack("<IBBB", period_us, 4, 2, 1)
     body += b"".join(int(v).to_bytes(16, "big", signed=True) for v in [*matrix, *initial])
     return sha256(PROFILE["controller_domain"].encode()+b"\0"+body).digest()
 

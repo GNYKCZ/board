@@ -1,0 +1,200 @@
+/* Last modified: 2026-11-08 21:08:33 UTC+8. */
+#ifndef MOTOR_REMOTE_H
+#define MOTOR_REMOTE_H
+#include <stdint.h>
+
+#define MR_FRAME_BYTES 64U
+#ifndef MR_INPUT_PUBLIC
+#define MR_INPUT_PUBLIC 1
+#endif
+#ifndef MR_LONG_RUN
+#define MR_LONG_RUN 0
+#endif
+#ifndef THREE_BOARD_IP570
+#define THREE_BOARD_IP570 0
+#endif
+#ifndef THREE_BOARD_IP570_SHADOW
+#define THREE_BOARD_IP570_SHADOW 0
+#endif
+#ifndef THREE_BOARD_IP570_DRIVE
+#define THREE_BOARD_IP570_DRIVE 0
+#endif
+#ifndef MR_LOW_SPEED_COMP
+#define MR_LOW_SPEED_COMP 0
+#endif
+#ifndef MR_STATIONARY_TAKEOVER
+#define MR_STATIONARY_TAKEOVER 0
+#endif
+#if MR_STATIONARY_TAKEOVER && (!THREE_BOARD_IP570_DRIVE || THREE_BOARD_IP570_BDF2 || MR_INPUT_PUBLIC)
+#error Stationary takeover requires the live observer controller
+#endif
+#if MR_LOW_SPEED_COMP && !THREE_BOARD_IP570_DRIVE
+#error Low-speed compensation requires live drive mode
+#endif
+#define MR_DRIVE_WARMUP_STEPS 0U
+#if MR_STATIONARY_TAKEOVER
+#define MR_DRIVE_CAPTURE_ANGLE_Q16 17157 /* 15 degrees at takeover. */
+#else
+#define MR_DRIVE_CAPTURE_ANGLE_Q16 13726 /* 12 degrees at takeover. */
+#endif
+#define MR_DRIVE_ANGLE_LIMIT_Q16 22876 /* 20 degrees. */
+#if THREE_BOARD_IP570_DRIVE && (!THREE_BOARD_IP570_SHADOW || MR_INPUT_PUBLIC)
+#error Drive requires IP570 live-input mode
+#endif
+#if THREE_BOARD_IP570_SHADOW && (!THREE_BOARD_IP570 || !MR_LONG_RUN || MR_INPUT_PUBLIC)
+#error IP570 shadow requires real input and the long-run controller
+#endif
+#if THREE_BOARD_IP570 && !MR_LONG_RUN
+#error IP570 requires the public long-run profile
+#endif
+#define MR_PUBLIC_PROFILE 0x43544d53UL
+#define MR_LONG_PROFILE 0x4c32304dUL
+#define MR_IP570_PROFILE 0x49503230UL
+#define MR_IP570_SHADOW_PROFILE 0x49505330UL
+#define MR_IP570_DRIVE_PROFILE 0x49504439UL
+#define MR_IP570_LOW_SPEED_PROFILE 0x4950443AUL
+#define MR_IP570_BDF2_PROFILE 0x4950443CUL
+#define MR_IP570_VENDOR_MATCH_PROFILE 0x4950443DUL
+#define MR_IP570_REQUEST_ONLY_PROFILE 0x4950443EUL
+#define MR_IP570_OBSERVER_24_PROFILE 0x4950443FUL
+#define MR_IP570_M_NETDRIVE_PROFILE 0x49504440UL
+#define MR_SENSOR_PROFILE 0x53454e53UL
+#if MR_LONG_RUN
+#if !MR_INPUT_PUBLIC && !THREE_BOARD_IP570_SHADOW
+#error The 4096-step profile uses public input and virtual application only
+#endif
+#if THREE_BOARD_IP570_DRIVE
+#if THREE_BOARD_IP570_BDF2
+#if MR_LOW_SPEED_COMP
+#error BDF2 baseline excludes the M low-speed supplement
+#endif
+#define MR_PROFILE MR_IP570_BDF2_PROFILE
+#elif THREE_BOARD_IP570_VENDOR_MATCH
+#if MR_LOW_SPEED_COMP
+#error Vendor voltage matching excludes the M low-speed supplement
+#endif
+#if THREE_BOARD_IP570_VENDOR_MATCH >= 6 && THREE_BOARD_IP570_VENDOR_MATCH <= 8
+#define MR_PROFILE MR_IP570_M_NETDRIVE_PROFILE
+#elif THREE_BOARD_IP570_VENDOR_MATCH == 4
+#define MR_PROFILE MR_IP570_OBSERVER_24_PROFILE
+#elif THREE_BOARD_IP570_VENDOR_MATCH >= 3
+#define MR_PROFILE MR_IP570_REQUEST_ONLY_PROFILE
+#else
+#define MR_PROFILE MR_IP570_VENDOR_MATCH_PROFILE
+#endif
+#elif MR_LOW_SPEED_COMP
+#define MR_PROFILE MR_IP570_LOW_SPEED_PROFILE
+#else
+#define MR_PROFILE MR_IP570_DRIVE_PROFILE
+#endif
+#elif THREE_BOARD_IP570_SHADOW
+#define MR_PROFILE MR_IP570_SHADOW_PROFILE
+#elif THREE_BOARD_IP570
+#define MR_PROFILE MR_IP570_PROFILE
+#else
+#define MR_PROFILE MR_LONG_PROFILE
+#endif
+#define MR_MAX_STEPS 4096U
+#elif MR_INPUT_PUBLIC
+#define MR_PROFILE MR_PUBLIC_PROFILE
+#define MR_MAX_STEPS 24U
+#else
+#define MR_PROFILE MR_SENSOR_PROFILE
+#define MR_MAX_STEPS 24U
+#endif
+#define MR_PERIOD_US 20000U
+#define MR_DEADLINE_US 9000U
+#if THREE_BOARD_IP570_DRIVE
+#include "prearm_observer_ip570.h"
+#if THREE_BOARD_IP570_BDF2
+#include "bdf2_ip570.h"
+#endif
+#define MR_COMMAND_DEADLINE_US 9000U
+#define MR_APPLY_US IP570_APPLY_DELAY_US
+#define MR_BOUNDARY_LATEST_US (MR_APPLY_US + 150U)
+#define MR_ACK_DEADLINE_US 12000U
+#else
+#define MR_ACK_DEADLINE_US MR_DEADLINE_US
+#endif
+#define MR_RECORD_STEPS 24U
+#define MR_ANGLE_ZERO 3127 /* 3100 read -2.4 deg in closed-loop tails; 3127 is physical upright. */
+#define MR_POSITION_ZERO 10000
+/* Nominal vendor calibration. Sensor-only commissioning must verify these. */
+#define MR_POSITION_Q16_NUMERATOR INT64_C(7126872)
+#define MR_ANGLE_Q16_NUMERATOR INT64_C(100541688)
+#if THREE_BOARD_IP570_DRIVE
+/* Separate arithmetic sanity bound from the physical actuator limits. */
+#define MR_U_LIMIT_Q32 (INT64_C(128) << 32)
+#if THREE_BOARD_IP570_VENDOR_MATCH >= 3
+#define MR_DRIVE_VOLTAGE_Q32 INT64_C(51539607552) /* 12 V */
+#else
+#define MR_DRIVE_VOLTAGE_Q32 INT64_C(49392123904) /* 11.5 V */
+#endif
+#define MR_DRIVE_PWM_MAX 6900
+/* Caller validates supply (7 to 14 V) and the command frame first. */
+int32_t MrDrivePwm(int64_t request, uint32_t supply_mv);
+#if THREE_BOARD_IP570_VENDOR_MATCH >= 6 && THREE_BOARD_IP570_VENDOR_MATCH <= 8
+#define MR_MOTION_FF_LIMIT_MV 520
+#define MR_MOTION_FF_LIMIT_Q32 ((INT64_C(4294967296) * MR_MOTION_FF_LIMIT_MV) / 1000)
+int32_t MrMotionFeedforwardMv(int32_t travel_q16, int64_t request_q32, int32_t previous_mv);
+#endif
+#if MR_LOW_SPEED_COMP
+#define MR_TRIM_Q32_SCALE INT64_C(262144)
+#define MR_LOW_SPEED_TRIM_MAX_Q14 22118 /* 1.35 V */
+typedef struct {
+    int32_t positions[4], attempt_position;
+    unsigned samples, next, dwell, active, cooldown, attempts;
+    int direction;
+    int32_t ramp_q14;
+} MrLowSpeedState;
+/* Once per accepted result, with the measurement used by that result. */
+int16_t MrLowSpeedTrim(MrLowSpeedState *state, int32_t position, int32_t angle, int64_t request);
+#endif
+#elif THREE_BOARD_IP570
+#define MR_U_LIMIT_Q32 INT64_C(25769803776) /* 6 V for no-drive profiles. */
+#else
+#define MR_U_LIMIT_Q32 INT64_C(42949672960) /* 10 N public CTMS diagnostic; sensor mode returns zero. */
+#endif
+
+enum MrType { MR_HELLO=1, MR_START=2, MR_MEAS=3, MR_READ=4,
+              MR_RESULT=5, MR_VIRTUAL_APPLIED=6, MR_PREPARED=7, MR_APPLIED=8, MR_ARMED=9, MR_PREVIEW=10 };
+enum MrState { MR_WAIT_START, MR_IDLE, MR_ADC, MR_SEND_Y,
+               MR_WAIT_RESULT, MR_READ_RESULT, MR_WAIT_BOUNDARY,
+               MR_SEND_ACK, MR_DONE, MR_FAULT, MR_WAIT_APPLY };
+enum MrFault { MR_OK, MR_CLOCK_ERROR, MR_ADC_ERROR, MR_DEADLINE,
+               MR_SPI_ERROR, MR_FRAME_ERROR, MR_SEQUENCE_ERROR,
+               MR_RANGE_ERROR, MR_LOCAL_STOP, MR_OVERRUN, MR_CAPTURE_ERROR,
+               MR_TRAVEL_ERROR, MR_COMMAND_TIMEOUT, MR_APPLY_TIMEOUT };
+typedef struct {
+    uint32_t step;
+    uint16_t sample_tick, adc_done, y_sent, ready_tick, result_done, boundary_tick;
+    uint16_t encoder, adc;
+    int32_t y_position, y_angle;
+    int32_t applied_pwm;
+    int64_t requested_u_q32;
+    uint32_t fault;
+    uint32_t supply_mv;
+} MrRecord;
+typedef struct {
+    uint32_t state, fault, ticks, count, ready_edges, frame_errors;
+    uint64_t session;
+    MrRecord records[MR_RECORD_STEPS];
+#if MR_LONG_RUN
+    uint32_t profile, run_steps, max_ack_us, max_boundary_us;
+    uint32_t min_interval_us, max_interval_us, overwritten_rows, active_step;
+#endif
+} MrDiagnostics;
+extern volatile MrDiagnostics g_mr;
+
+uint32_t MrCrc(const uint8_t *data, uint32_t length);
+void MrFrame(uint8_t *frame, uint8_t type, uint64_t session, uint64_t step);
+int MrValid(const uint8_t *frame, uint8_t type, uint64_t session, uint64_t step);
+int MrValidProfile(const uint8_t *frame, uint8_t type, uint64_t session, uint64_t step, uint32_t profile);
+void MrFrameProfile(uint8_t *frame, uint8_t type, uint64_t session, uint64_t step, uint32_t profile);
+void MrPut32(uint8_t *p, uint32_t v);
+void MrPut64(uint8_t *p, uint64_t v);
+uint32_t MrGet32(const uint8_t *p);
+uint64_t MrGet64(const uint8_t *p);
+int MrInit(void);
+void MrPoll(void);
+#endif

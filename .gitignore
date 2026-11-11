@@ -4,3 +4,4 @@
 **/*.uvguix.*
 **/*.uvoptx
 __pycache__/
+/Gateway/PROTOCOL/drive_correction_private.h

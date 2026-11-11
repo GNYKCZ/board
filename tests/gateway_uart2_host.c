@@ -33,9 +33,9 @@ int main(void)
     DMA1_Channel6->CNDTR = 0U;
     DMA1->ISR = DMA_ISR_TCIF6 | DMA_ISR_TCIF7;
     DMA1_Channel6_IRQHandler();
-    assert(DMA1->IFCR == DMA_IFCR_CGIF6 && g_gateway_uart_rx == GW_UART_ACTIVE);
+    assert(DMA1->IFCR == DMA_IFCR_CTCIF6 && g_gateway_uart_rx == GW_UART_ACTIVE);
     DMA1_Channel7_IRQHandler();
-    assert(DMA1->IFCR == DMA_IFCR_CGIF7 && g_gateway_uart_tx == GW_UART_ACTIVE);
+    assert(DMA1->IFCR == DMA_IFCR_CTCIF7 && g_gateway_uart_tx == GW_UART_ACTIVE);
     USART2->SR = USART_SR_IDLE | USART_SR_TC;
     USART2_IRQHandler();
     assert(g_gateway_uart_rx == GW_UART_DONE && g_gateway_uart_tx == GW_UART_DONE);

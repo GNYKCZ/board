@@ -97,7 +97,7 @@ int SPI2P2_Start(const uint8_t *tx, uint8_t *rx, uint16_t length, uint32_t now, 
     __disable_irq();
     if ((g_spi2_p2.state == SPI2_IDLE || g_spi2_p2.state == SPI2_DONE) &&
         g_spi2_p2.error == SPI2_OK && tx != NULL && rx != NULL &&
-        length != 0U && length <= WIRE_P2_COMPACT_MAX_BYTES && budget != 0U && budget < 0x80000000UL) {
+        length != 0U && length <= WIRE_P2_TRANSFER_MAX_BYTES && budget != 0U && budget < 0x80000000UL) {
         stop_bus();
         (void)SPI2->DR; (void)SPI2->SR;
         DMA1_Channel4->CPAR = (uint32_t)(uintptr_t)&SPI2->DR;
@@ -178,7 +178,12 @@ static void dma_irq(unsigned rx)
     if ((flags & error) && g_spi2_p2.state >= SPI2_WAIT_READY && g_spi2_p2.state <= SPI2_ACTIVE) {
         fault(SPI2_DMA_ERROR);
     } else {
-        DMA1->IFCR = rx ? DMA_IFCR_CGIF4 : DMA_IFCR_CGIF5;
+        uint32_t specific = rx ? (DMA_IFCR_CTCIF4 | DMA_IFCR_CHTIF4 | DMA_IFCR_CTEIF4) :
+                                 (DMA_IFCR_CTCIF5 | DMA_IFCR_CHTIF5 | DMA_IFCR_CTEIF5);
+        DMA1->IFCR = flags & specific;
+        if (g_spi2_p2.state == SPI2_ACTIVE && (flags & (rx ? DMA_ISR_TCIF4 : DMA_ISR_TCIF5))) {
+            g_spi2_p2.needs_poll = 1U;
+        }
     }
 }
 void SPI2P2_RxIRQ(void) { dma_irq(1U); }

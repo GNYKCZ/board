@@ -2,17 +2,13 @@
 #define SECURE_CONTROL_COMPUTE_H
 #include "field.h"
 
-#define SC_ROWS 5U
-#define SC_STATE 4U
-#define SC_INPUT 2U
-#define SC_INNER (SC_STATE + SC_INPUT)
-#define SC_PREFIX_WORDS (SC_ROWS * SC_INNER + SC_STATE)
+#include "control_dimensions.h"
 
 /* 单轮对象首次使用前清零。只有会话 owner 可以为新材料分配新对象。
  * u、v 必须保持有效且不可修改，直到打开前缀或废弃。
  * 所有输入和输出数组均须与对象及其他参数不重叠。
- * 矩阵及 U 按 5×6 行优先布局。前缀为 30 个 E 份额加 4 个状态掩码；
- * 后缀为 2 个输入掩码。结果前 4 项为待截断状态，第 5 项为控制输出。 */
+ * 矩阵及 U 按行优先布局。前缀含矩阵 E 份额及状态掩码；
+ * 后缀为 2 个输入掩码。结果末项是控制输出，前面是待截断状态。 */
 typedef struct {
     const FieldElement *u, *v;
     FieldElement prefix[SC_PREFIX_WORDS];
@@ -23,7 +19,7 @@ typedef struct {
     uint8_t phase;
 } SecureMatrixRound;
 
-/* 返回借用的34个前缀份额。调用方须先完成编码，再打开前缀或废弃。 */
+/* 返回借用的前缀份额。调用方须先完成编码，再打开前缀或废弃。 */
 int sc_prefix(SecureMatrixRound *round, uint8_t party, const FieldElement *matrix,
               const FieldElement *state, const FieldElement *u, const FieldElement *v,
               const FieldElement **out);

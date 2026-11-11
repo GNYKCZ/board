@@ -14,7 +14,7 @@ foreach ($chunk in @(1,3,7,64,256)) {
         [System.Array]::Copy($wire,$offset,$part,0,$count)
         Add-GatewayPacketBytes $reader $part $count
     }
-    if ($reader.Received -ne 2191) { throw 'Incomplete synchronized packet' }
+    if ($reader.Received -ne $expected.Length) { throw 'Incomplete synchronized packet' }
     for ($i=0; $i -lt $expected.Length; $i++) {
         if ($reader.Packet[$i] -ne $expected[$i]) { throw 'Text leaked into packet' }
     }

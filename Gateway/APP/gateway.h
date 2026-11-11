@@ -1,3 +1,4 @@
+/* Last modified: 2026-11-07 22:01:13 UTC+8. */
 #ifndef GATEWAY_APP_H
 #define GATEWAY_APP_H
 #include "session.h"
@@ -37,5 +38,6 @@ void Gateway_RenewStartupWait(uint32_t now);
 int Gateway_SubmitMeasurement(uint64_t step, const int32_t y_q16[2], uint32_t sample_ms, uint32_t now);
 int Gateway_TakeOutput(uint64_t *step, int64_t *output_q32, uint32_t now);
 int Gateway_ConfirmApplied(uint64_t step, int accepted, uint32_t now);
+int Gateway_ConfirmDriveApplied(uint64_t step, uint64_t epoch, int32_t delta_q16, int32_t r_delta_q16, uint32_t now);
 enum GatewayFlow Gateway_State(void);
 #endif

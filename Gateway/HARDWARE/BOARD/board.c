@@ -6,6 +6,7 @@
 #include "usart1_debug.h"
 #include "spi2_p2.h"
 #include "hardware_links.h"
+#include "records.h"
 
 int GatewayBoard_Init(void)
 {
@@ -16,6 +17,9 @@ int GatewayBoard_Init(void)
         clocks.PCLK2_Frequency != 72000000U || RCC_GetSYSCLKSource() != 0x08U ||
         RCC_GetFlagStatus(RCC_FLAG_HSERDY) == RESET) { return -1; }
     NVIC_PriorityGroupConfig(NVIC_PriorityGroup_2);
+    RCC->AHBENR |= RCC_AHBENR_FLITFEN;
+    SCB->SCR &= ~(SCB_SCR_SLEEPDEEP_Msk | SCB_SCR_SLEEPONEXIT_Msk);
+    RuntimeClock_Init();
     /* Keep diagnostics available if a later business peripheral check fails. */
     if (Timebase_Init() != 0 || USART1Debug_Init() != 0 ||
         GatewayUart2_Init() != 0 || SPI2P2_Init() != 0) { return -1; }

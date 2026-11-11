@@ -4,18 +4,27 @@
 #include "usart2_p1.h"
 #include "records.h"
 #include "spi2_p2.h"
+#define RUN_EVENTS_DEFINE
+#include "../../Common/run_events.h"
+#if GW_ENABLE_MOTOR_SPI
+#include "spi1_m.h"
+void EXTI4_IRQHandler(void) { RunEvents_Notify(); GmCSIRQ(); }
+void DMA1_Channel2_IRQHandler(void) { RunEvents_Notify(); GmDmaIRQ(); }
+void DMA1_Channel3_IRQHandler(void) { RunEvents_Notify(); GmDmaIRQ(); }
+void SPI1_IRQHandler(void) { RunEvents_Notify(); GmErrorIRQ(); }
+#endif
 
-void SysTick_Handler(void) { ++g_gateway_ms; }
-void DMA1_Channel6_IRQHandler(void) { GatewayUart2_RxIRQ(); }
-void DMA1_Channel7_IRQHandler(void) { GatewayUart2_TxIRQ(); }
-void USART2_IRQHandler(void) { GatewayUart2_USARTIRQ(); }
-void DMA1_Channel4_IRQHandler(void) { SPI2P2_RxIRQ(); }
-void DMA1_Channel5_IRQHandler(void) { SPI2P2_TxIRQ(); }
-void SPI2_IRQHandler(void) { SPI2P2_ErrorIRQ(); }
+void SysTick_Handler(void) { RuntimeClock_WallTick(); ++g_gateway_ms; ++g_run_event_epoch; }
+void DMA1_Channel6_IRQHandler(void) { RunEvents_Notify(); GatewayUart2_RxIRQ(); }
+void DMA1_Channel7_IRQHandler(void) { RunEvents_Notify(); GatewayUart2_TxIRQ(); }
+void USART2_IRQHandler(void) { RunEvents_Notify(); GatewayUart2_USARTIRQ(); }
+void DMA1_Channel4_IRQHandler(void) { RunEvents_Notify(); SPI2P2_RxIRQ(); }
+void DMA1_Channel5_IRQHandler(void) { RunEvents_Notify(); SPI2P2_TxIRQ(); }
+void SPI2_IRQHandler(void) { RunEvents_Notify(); SPI2P2_ErrorIRQ(); }
 #if GW_P2_READY_PIN_NUMBER == 8U
-void EXTI9_5_IRQHandler(void) { SPI2P2_ReadyIRQ(); }
+void EXTI9_5_IRQHandler(void) { RunEvents_Notify(); SPI2P2_ReadyIRQ(); }
 #else
-void EXTI0_IRQHandler(void) { SPI2P2_ReadyIRQ(); }
+void EXTI0_IRQHandler(void) { RunEvents_Notify(); SPI2P2_ReadyIRQ(); }
 #endif
 
 static void exception_stop(void)
@@ -25,6 +34,9 @@ static void exception_stop(void)
     Records_Fail(2U);
     GatewayUart2_Stop();
     SPI2P2_Stop();
+#if GW_ENABLE_MOTOR_SPI
+    GmStop();
+#endif
     for (;;) { }
 }
 void NMI_Handler(void) { exception_stop(); }

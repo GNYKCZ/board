@@ -8,7 +8,7 @@ INTERRUPT_AND_UNKNOWN_RESERVE=1024
 
 def check_stack(startup,map_text,callgraph,initial_sp):
     allocated=int(re.search(r"Stack_Size\s+EQU\s+(\S+)",startup.read_text())[1],0)
-    section=re.search(r"^\s+0x([0-9a-fA-F]+)\s+0x([0-9a-fA-F]+)\s+Zero\s+RW\s+\d+\s+STACK\s+",map_text,re.M)
+    section=re.search(r"^\s+0x([0-9a-fA-F]+)\s+(?:(?:-|0x[0-9a-fA-F]+)\s+)?0x([0-9a-fA-F]+)\s+Zero\s+RW\s+\d+\s+STACK\s+",map_text,re.M)
     assert section,"Linked STACK section not found"
     base,size=(int(section[i],16) for i in (1,2))
     assert size==allocated and base+size==initial_sp,"Vector/STACK allocation mismatch"

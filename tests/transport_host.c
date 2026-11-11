@@ -2,6 +2,7 @@
 #include <assert.h>
 #include <string.h>
 #include "board_transport.h"
+#include "../Common/wire.h"
 
 volatile BoardDiagnostics g_board;
 GPIO_TypeDef gpio_a, gpio_b;
@@ -11,7 +12,7 @@ SPI_TypeDef spi_one;
 USART_TypeDef usart_one;
 I2C_TypeDef i2c_one;
 EXTI_TypeDef exti_one;
-uint8_t g_spi_rx[1100], g_spi_tx[1100], g_client_rx[72], g_client_tx[64];
+uint8_t g_spi_rx[1100], g_spi_tx[1100], g_client_rx[124], g_client_tx[80];
 
 static void reset(void)
 {
@@ -34,7 +35,7 @@ static void reset(void)
 int main(void)
 {
     reset();
-    assert(Transport_SPI_Arm(sizeof(g_spi_rx)+1, 10) == -1);
+    assert(Transport_SPI_Arm(sizeof(g_spi_tx) + 1U, 10) == -1);
     assert(Transport_SPI_Arm(553, 10) == 0);
     assert(Transport_SPI_Arm(41, 10) == -1);
 #if BOARD_ROLE_P1
@@ -132,19 +133,19 @@ int main(void)
     assert(g_transport[TRANSPORT_CLIENT_RX].error == TRANSPORT_ERROR_LENGTH);
 #else
     reset();
-    assert(Transport_ClientReceive(72, 10) == 0);
+    assert(Transport_ClientReceive(sizeof(g_client_rx), 10) == 0);
     i2c_one.SR1 = I2C_SR1_ADDR;
     Transport_I2C_Event_IRQHandler();
     dma_channels[7].CNDTR = 1;
     i2c_one.SR1 = I2C_SR1_STOPF;
     Transport_I2C_Event_IRQHandler();
     assert(g_transport[TRANSPORT_CLIENT_RX].state == TRANSPORT_DONE);
-    assert(g_transport[TRANSPORT_CLIENT_RX].transferred == 71);
+    assert(g_transport[TRANSPORT_CLIENT_RX].transferred == WIRE_P2_COMPACT_MAX_BYTES);
     assert(Transport_Release(TRANSPORT_CLIENT_RX) == 0);
-    assert(Transport_ClientSend(35, 10) == 0);
+    assert(Transport_ClientSend(WIRE_P2_COMPACT_RESULT_BYTES, 10) == 0);
     i2c_one.SR1 = I2C_SR1_ADDR | I2C_SR1_BTF; i2c_one.SR2 = I2C_SR2_TRA | I2C_SR2_BUSY;
     Transport_I2C_Event_IRQHandler();
-    assert(dma_channels[6].CNDTR == 33);
+    assert(dma_channels[6].CNDTR == WIRE_P2_COMPACT_RESULT_BYTES - 2U);
     {
         unsigned i;
         for (i = 0; i < 3; ++i) {
@@ -164,10 +165,10 @@ int main(void)
     i2c_one.SR2 = 0;
     Transport_Poll();
     assert(g_transport[TRANSPORT_CLIENT_TX].state == TRANSPORT_DONE);
-    assert(g_transport[TRANSPORT_CLIENT_TX].transferred == 35);
+    assert(g_transport[TRANSPORT_CLIENT_TX].transferred == WIRE_P2_COMPACT_RESULT_BYTES);
 
     reset();
-    assert(Transport_ClientSend(35, 10) == 0);
+    assert(Transport_ClientSend(WIRE_P2_COMPACT_RESULT_BYTES, 10) == 0);
     i2c_one.SR1 = I2C_SR1_ADDR; i2c_one.SR2 = I2C_SR2_TRA;
     Transport_I2C_Event_IRQHandler();
     dma_channels[6].CNDTR = 0;
@@ -181,7 +182,7 @@ int main(void)
         unsigned stage;
         for (stage = 0; stage < 2; ++stage) {
             reset();
-            assert(Transport_ClientSend(35, 10) == 0);
+            assert(Transport_ClientSend(WIRE_P2_COMPACT_RESULT_BYTES, 10) == 0);
             i2c_one.SR1 = I2C_SR1_ADDR; i2c_one.SR2 = I2C_SR2_TRA;
             Transport_I2C_Event_IRQHandler();
             dma_channels[6].CNDTR = 0;
@@ -196,7 +197,7 @@ int main(void)
     }
 
     reset();
-    assert(Transport_ClientReceive(72, 10) == 0);
+    assert(Transport_ClientReceive(sizeof(g_client_rx), 10) == 0);
     i2c_one.SR1 = I2C_SR1_ADDR;
     Transport_I2C_Event_IRQHandler();
     dma_channels[7].CNDTR = 0;
