@@ -135,7 +135,8 @@ static int uart_start(HardwarePending *lane, uint32_t now)
     }
     if (request->kind==GW_IO_DRIVE_CORRECTION) {
 #if THREE_BOARD_IP570_STATE3
-        if (tx_length!=0U || rx_length!=CLIENT_DRIVE_CORRECTION_ACK_BYTES) { return -1; }
+        if (tx_length!=(IP570_SCHEDULE_REPLAY ? CLIENT_DRIVE_CORRECTION_ACK_BYTES : 0U) ||
+            rx_length!=CLIENT_DRIVE_CORRECTION_ACK_BYTES) { return -1; }
 #else
         if (tx_length!=CLIENT_DRIVE_CORRECTION_BYTES || rx_length!=CLIENT_DRIVE_CORRECTION_ACK_BYTES) { return -1; }
 #endif

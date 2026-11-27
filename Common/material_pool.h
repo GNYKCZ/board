@@ -3,7 +3,13 @@
 #include "secure_compute.h"
 #include "wire_identity.h"
 
-#define MATERIAL_SLOTS 4U
+#define MATERIAL_SLOTS 4U /* P2 status frame width and default capacity. */
+#ifndef MATERIAL_POOL_SLOTS
+#define MATERIAL_POOL_SLOTS MATERIAL_SLOTS
+#endif
+#if MATERIAL_POOL_SLOTS < 1U || MATERIAL_POOL_SLOTS > MATERIAL_SLOTS
+#error Invalid local material pool capacity
+#endif
 typedef struct {
     FieldElement w[SC_ROWS];
     FieldElement masks[SC_STATE][2]; /* 每行 r, r' */
@@ -16,7 +22,7 @@ typedef struct {
 } MaterialSlot;
 
 typedef struct {
-    MaterialSlot slots[MATERIAL_SLOTS];
+    MaterialSlot slots[MATERIAL_POOL_SLOTS];
     uint8_t binding[WIRE_DIGEST_BYTES];
     uint64_t next_step;
     uint8_t active;

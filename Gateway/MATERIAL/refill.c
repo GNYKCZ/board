@@ -1,9 +1,10 @@
 #include "refill.h"
+#include "../../Common/inventory_trace.h"
 #include <string.h>
 
 static RefillSlot *slot_for(MaterialRefill *cache, uint64_t step)
 {
-    return &cache->slots[(unsigned)(step % REFILL_SLOTS)];
+    return &cache->slots[(unsigned)(step % GW_REFILL_CACHE_SLOTS)];
 }
 
 void refill_init(MaterialRefill *cache, uint64_t first, uint64_t end)
@@ -11,12 +12,13 @@ void refill_init(MaterialRefill *cache, uint64_t first, uint64_t end)
     memset(cache, 0, sizeof(*cache));
     cache->base = cache->next_generate = cache->next_send = first;
     cache->end = end;
+    InventoryTrace_Begin(first);
 }
 
 unsigned refill_space(const MaterialRefill *cache)
 {
     unsigned i, count = 0U;
-    for (i = 0U; i < REFILL_SLOTS; ++i) { count += cache->slots[i].state == 0U; }
+    for (i = 0U; i < GW_REFILL_CACHE_SLOTS; ++i) { count += cache->slots[i].state == 0U; }
     return count;
 }
 
@@ -36,12 +38,13 @@ int refill_store(MaterialRefill *cache, uint64_t step, const RuntimeCorrection *
     slot->step = step;
     slot->state = 1U;
     ++cache->next_generate;
+    InventoryTrace_Event('A', step);
     return 0;
 }
 
 int refill_encode_fragment(const MaterialRefill *cache, const uint8_t binding[32], uint8_t out[WIRE_P2_COMPACT_MAX_BYTES])
 {
-    const RefillSlot *slot = &cache->slots[(unsigned)(cache->next_send % REFILL_SLOTS)];
+    const RefillSlot *slot = &cache->slots[(unsigned)(cache->next_send % GW_REFILL_CACHE_SLOTS)];
     if (cache->awaiting_credit || cache->next_send >= cache->end ||
         cache->next_send < cache->base || cache->next_send - cache->base >= REFILL_SLOTS ||
         slot->state != 1U || slot->step != cache->next_send || cache->fragment >= SC_REFILL_FRAGMENTS) { return -1; }
@@ -57,6 +60,7 @@ int refill_fragment_sent(MaterialRefill *cache)
     if (++cache->fragment == SC_REFILL_FRAGMENTS) {
         cache->fragment = 0U;
         slot->state = 2U;
+        InventoryTrace_Event('H', slot->step);
         ++cache->next_send;
         ++cache->provisional;
     }
@@ -89,8 +93,9 @@ int refill_credit(MaterialRefill *cache, const uint8_t binding[32], const uint8_
     for (i = 0U; i < REFILL_SLOTS; ++i) {
         if (decoded.body[8U + i] != (i < total ? 0x8fU : 0U)) { return -1; }
     }
-    for (i = 0U; i < REFILL_SLOTS; ++i) {
+    for (i = 0U; i < GW_REFILL_CACHE_SLOTS; ++i) {
         if (cache->slots[i].state == 2U) {
+            InventoryTrace_Event('R', cache->slots[i].step);
             memset(&cache->slots[i], 0, sizeof(cache->slots[i]));
         }
     }

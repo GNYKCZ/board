@@ -1,4 +1,5 @@
 #include "p2_client.h"
+#include "inventory_trace.h"
 #include <string.h>
 
 enum { EMPTY, FILLING, VALID, SPENT };
@@ -10,7 +11,7 @@ enum { HEADER_BYTES = 25, CRC_BYTES = 2, CHUNK_BYTES = 72, COMPACT_CHUNK_BYTES =
 
 static P2ClientSlot *slot_for(P2Client *client, uint64_t step)
 {
-    return &client->slots[step % MATERIAL_SLOTS];
+    return &client->slots[step % P2_MATERIAL_SLOTS];
 }
 
 static void put_u64(uint8_t *bytes, uint64_t value)
@@ -33,6 +34,15 @@ static uint64_t get_u64(const uint8_t *bytes)
 void p2_client_abort(P2Client *client)
 {
     if (client == NULL) { return; }
+#if LIVE52_INVENTORY_TRACE
+    {
+        unsigned i;
+        for (i = 0U; i < P2_MATERIAL_SLOTS && i < UINT64_MAX - client->base; ++i) {
+            uint64_t step = client->base + i;
+            if (slot_for(client, step)->phase != EMPTY) { InventoryTrace_Event('X', step); }
+        }
+    }
+#endif
     client->active = 0U;
     client->cached = 0U;
     client->status_pending = 0U;
@@ -61,6 +71,7 @@ int p2_client_init(P2Client *client, RoundRuntime *runtime, const uint8_t bindin
     memcpy(client->binding, binding, sizeof(client->binding));
     memcpy(client->key, key, sizeof(client->key));
     client->active = 1U;
+    InventoryTrace_Begin(client->base);
     return 0;
 }
 
@@ -100,11 +111,16 @@ static int stage_status(P2Client *client, uint64_t query)
         unsigned phase = SPENT;
         uint8_t bitmap = 0U;
         if (i < UINT64_MAX - client->base) {
-            P2ClientSlot *slot = slot_for(client, client->base + i);
-            phase = slot->phase;
-            bitmap = slot->bitmap;
+            /* Keep the four status entries on the wire. Unallocated entries
+             * are empty, and only physical slots contribute to free credit. */
+            phase = EMPTY;
+            if (i < P2_MATERIAL_SLOTS) {
+                P2ClientSlot *slot = slot_for(client, client->base + i);
+                phase = slot->phase;
+                bitmap = slot->bitmap;
+            }
         }
-        if (phase == EMPTY) { ++bytes[33]; }
+        if (phase == EMPTY && i < P2_MATERIAL_SLOTS) { ++bytes[33]; }
         bytes[34] |= (uint8_t)(phase << (2U * i));
         bytes[35U + i] = bitmap;
         packed[8U + i] = (uint8_t)((phase << 6) | bitmap);
@@ -168,6 +184,9 @@ int p2_client_receive(P2Client *client, const uint8_t *bytes, size_t length)
     uint16_t crc;
     P2ClientSlot *slot;
     if (client == NULL || !client->active) { return -1; }
+#if IP570_SCHEDULE_REPLAY
+    client->material_accepted_step=UINT64_MAX;
+#endif
     if (client->reading || client->status_pending || bytes == NULL) { return fail(client); }
     if (client->compact) {
         if (wire_p2_compact_decode(&frame, bytes, length, client->binding) != 0) { return fail(client); }
@@ -187,14 +206,19 @@ int p2_client_receive(P2Client *client, const uint8_t *bytes, size_t length)
             (client->query_seen && number <= client->last_query)) { return fail(client); }
         return stage_status(client, number) == 0 ? 0 : fail(client);
     }
-    if (number == UINT64_MAX || number < client->base || number - client->base >= MATERIAL_SLOTS) {
+    if (number == UINT64_MAX || number < client->base || number - client->base >= P2_MATERIAL_SLOTS) {
         return fail(client);
     }
     slot = slot_for(client, number);
     if (client->compact && frame.tag >= WIRE_P2_COMPACT_FRAGMENT &&
         frame.tag < WIRE_P2_COMPACT_FRAGMENT + COMPACT_CHUNKS) {
-        return stage_fragment(slot, (unsigned)frame.tag - WIRE_P2_COMPACT_FRAGMENT, frame.body, frame.body_length,
-                              COMPACT_CHUNK_BYTES, COMPACT_CHUNKS) == 0 ? 0 : fail(client);
+        if (stage_fragment(slot, (unsigned)frame.tag - WIRE_P2_COMPACT_FRAGMENT, frame.body, frame.body_length,
+                           COMPACT_CHUNK_BYTES, COMPACT_CHUNKS) != 0) { return fail(client); }
+        InventoryTrace_Event(slot->phase == VALID ? 'A' : 'F', number);
+#if IP570_SCHEDULE_REPLAY
+        if (slot->phase==VALID) { client->material_accepted_step=number; }
+#endif
+        return 0;
     }
     if (!client->compact && frame.tag == FRAGMENT) {
         if (frame.body_length == 0U) { return fail(client); }
@@ -212,6 +236,7 @@ int p2_client_receive(P2Client *client, const uint8_t *bytes, size_t length)
     client->cached = 0U;
     slot->phase = SPENT;
     slot->bitmap = 0U;
+    InventoryTrace_Event('C', number);
     return 1;
 }
 
@@ -226,6 +251,7 @@ int p2_client_apply_input(P2Client *client, uint8_t *tx, size_t capacity, size_t
     memset(slot->correction, 0, sizeof(slot->correction));
     memset(client->input, 0, sizeof(client->input));
     client->applied = 1U;
+    InventoryTrace_Event('E', client->base);
     return 0;
 }
 
@@ -279,6 +305,7 @@ int p2_client_read_end(P2Client *client, size_t transferred, int normal_end)
     if (reading != READ_RESULT) { return 0; }
     if (runtime_sent(client->runtime, WIRE_OUTPUT, client->base) != 0) { return fail(client); }
     slot_for(client, client->base)->phase = EMPTY;
+    InventoryTrace_Event('R', client->base);
     ++client->base;
     client->applied = 0U;
     client->result_pending = 0U;

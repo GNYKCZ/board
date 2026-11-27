@@ -12,15 +12,20 @@
 #include "dealer_test.h"
 #include "uart_link_test.h"
 #include "refill.h"
+#include "../../Common/inventory_trace.h"
 #include "p1_link.h"
 #include "three_board_test.h"
 #if GW_ENABLE_MOTOR_SPI
 #include "motor_test.h"
-#if THREE_BOARD_IP570_STATE3
+#if THREE_BOARD_IP570_STATE3 && !SC_DRIVE_NO_CORRECTION
 #include "drive_correction_seed.h"
 #endif
 #endif
 #include <string.h>
+
+#if GW_PREFILL_STOCK < 1U || GW_PREFILL_STOCK > REFILL_SLOTS
+#error Confirmed material stock must fit the refill window
+#endif
 
 typedef struct {
     GatewayLinkRequest request;
@@ -41,9 +46,16 @@ static struct {
     uint64_t dealer_step, output_step;
     int64_t output;
     unsigned bound, generating, output_taken, target_stock, prequery, refill_active;
+#if GW_LIVE_REFILL_TRACE
+    uint32_t refill_trace_ms;
+    uint16_t refill_trace_us;
+    unsigned refill_trace_active;
+#endif
 #if THREE_BOARD_IP570_STATE3
+#if !SC_DRIVE_NO_CORRECTION
     uint8_t drive_share[CLIENT_DRIVE_CORRECTION_BYTES];
     unsigned drive_share_pending;
+#endif
 #if GW_ENABLE_MOTOR_SPI
     uint8_t queued_permit[WIRE_P2_COMPACT_OVERHEAD];
     unsigned permit_queued;
@@ -54,6 +66,9 @@ static struct {
 static uint32_t next_token;
 static unsigned hardware_ready;
 volatile GatewayCommand g_gateway_command;
+#if GW_LIVE_REFILL_TRACE
+GatewayRefillTiming g_gateway_refill_timing;
+#endif
 static int business_poll(uint32_t now);
 
 static void dispatch_command(uint32_t now)
@@ -201,12 +216,23 @@ static void clear_sensitive(void)
     session_stop(&business.session);
     client_dealer_clear(&business.dealer);
     wipe(&business.round, sizeof(business.round));
+#if LIVE52_INVENTORY_TRACE
+    {
+        unsigned i;
+        for (i = 0U; i < GW_REFILL_CACHE_SLOTS; ++i) {
+            if (business.cache.slots[i].state) { InventoryTrace_Event('X', business.cache.slots[i].step); }
+        }
+        InventoryTrace_End();
+    }
+#endif
     wipe(&business.cache, sizeof(business.cache));
     wipe(business.links, sizeof(business.links));
     business.refill_active = business.generating = business.prequery = business.target_stock = 0U;
 #if THREE_BOARD_IP570_STATE3
+#if !SC_DRIVE_NO_CORRECTION
     business.drive_share_pending = 0U;
     wipe(business.drive_share, sizeof(business.drive_share));
+#endif
 #if GW_ENABLE_MOTOR_SPI
     business.permit_queued = 0U;
     wipe(business.queued_permit, sizeof(business.queued_permit));
@@ -307,7 +333,11 @@ int Gateway_LoadSession(const GatewaySessionConfig *config, const GatewayLinkDri
     client_round_init(&business.round, business.session.binding, business.session.first_step);
     refill_init(&business.cache, business.session.first_step, business.session.end_step);
     business.started = now;
-    business.target_stock = (unsigned)(config->steps < REFILL_SLOTS ? config->steps : REFILL_SLOTS);
+    business.target_stock = (unsigned)(config->steps < GW_PREFILL_STOCK ? config->steps : GW_PREFILL_STOCK);
+#if GW_LIVE_REFILL_TRACE
+    memset(&g_gateway_refill_timing, 0, sizeof(g_gateway_refill_timing));
+    g_gateway_refill_timing.min_stock_before_next = business.target_stock;
+#endif
     business.prequery = 1U;
     business.refill_active = 1U;
     g_gateway_business_records.min_stock = business.target_stock;
@@ -403,10 +433,18 @@ int Gateway_ConfirmApplied(uint64_t step, int accepted, uint32_t now)
 #if THREE_BOARD_IP570_DRIVE && GW_ENABLE_MOTOR_SPI
 int Gateway_ConfirmDriveApplied(uint64_t step, uint64_t epoch, int32_t delta_q16, int32_t r_delta_q16, uint32_t now)
 {
+#if SC_DRIVE_NO_CORRECTION
+    /* No state remasking or correction exchange in the M-net-drive profile. */
+    (void)epoch;
+    if (delta_q16 != 0 || r_delta_q16 != 0) { return business_fail(GW_BUS_REJECTED,now); }
+    return Gateway_ConfirmApplied(step,1,now);
+#else
     if (Gateway_ConfirmApplied(step, 1, now) != 0) { return -1; }
     if (business.state == GW_FLOW_MAINTENANCE) {
-#if THREE_BOARD_IP570_STATE3
-        if (issue(GW_PORT_P1, GW_IO_DRIVE_CORRECTION, 0U, CLIENT_DRIVE_CORRECTION_ACK_BYTES) != 0 ||
+#if THREE_BOARD_IP570_STATE3 && !SC_DRIVE_NO_CORRECTION
+        if (issue(GW_PORT_P1, GW_IO_DRIVE_CORRECTION,
+                  IP570_SCHEDULE_REPLAY ? CLIENT_DRIVE_CORRECTION_ACK_BYTES : 0U,
+                  CLIENT_DRIVE_CORRECTION_ACK_BYTES) != 0 ||
             client_drive_ack_encode(business.links[GW_PORT_P1].request.tx,
                                     business.round.step,epoch)!=0) { return business_fail(GW_BUS_LINK, now); }
         {
@@ -438,6 +476,7 @@ int Gateway_ConfirmDriveApplied(uint64_t step, uint64_t epoch, int32_t delta_q16
 #endif
     }
     return 0;
+#endif
 }
 #endif
 
@@ -472,8 +511,9 @@ static int completed(enum GatewayPort port, uint32_t now)
         break;
     case GW_IO_DRIVE_CORRECTION:
         if (business.state != GW_FLOW_MAINTENANCE) { return business_fail(GW_BUS_LINK, now); }
-#if THREE_BOARD_IP570_STATE3
-        /* P2 is a write. P1's ACK proves its corrected prefix completed. */
+#if THREE_BOARD_IP570_STATE3 && !SC_DRIVE_NO_CORRECTION
+        /* P2 is a write. P1 acknowledges corrected state with RX armed in B.
+         * In C its ACK additionally waits for the corrected prefix. */
         if (port == GW_PORT_P1 && memcmp(pending->response, pending->request.tx,
                                         CLIENT_DRIVE_CORRECTION_ACK_BYTES) != 0) {
             return business_fail(GW_BUS_LINK, now);
@@ -504,7 +544,13 @@ static int completed(enum GatewayPort port, uint32_t now)
              * P2 publishes command READY only after its base/slot release. */
             if (business.round.step + 1U < business.session.end_step) {
                 unsigned target = business.cache.stock;
-                if (business.cache.stock <= 2U && business.cache.next_send < business.cache.end) {
+#if GW_LIVE_REFILL_TRACE
+                if (target < g_gateway_refill_timing.min_stock_before_next) {
+                    g_gateway_refill_timing.min_stock_before_next = target;
+                }
+                if (!target) { ++g_gateway_refill_timing.empty_before_next; }
+#endif
+                if (target < GW_PREFILL_STOCK && target <= 2U && business.cache.next_send < business.cache.end) {
                     ++target;
                 }
 #if THREE_BOARD_IP570_STATE3 && GW_ENABLE_MOTOR_SPI
@@ -535,6 +581,21 @@ static int completed(enum GatewayPort port, uint32_t now)
         if (refill_credit(&business.cache, business.session.binding, pending->response, pending->length) != 0) {
             return business_fail(GW_BUS_CREDIT, now);
         }
+#if GW_LIVE_REFILL_TRACE
+        if (business.refill_trace_active) {
+            if (g_gateway_ms - business.refill_trace_ms < 64U) {
+                uint32_t us = (uint16_t)(Timebase_Microseconds() - business.refill_trace_us);
+                GatewayRefillTiming *stats = &g_gateway_refill_timing;
+                if (!stats->count || us < stats->min_us) { stats->min_us = us; }
+                if (us > stats->max_us) { stats->max_us = us; }
+                stats->sum_us += us;
+                ++stats->count;
+            } else {
+                ++g_gateway_refill_timing.invalid;
+            }
+            business.refill_trace_active = 0U;
+        }
+#endif
         ++g_gateway_business_records.credit_queries;
         Records_MetricMax(GW_METRIC_CREDIT_ROUND_TRIP, RuntimeClock_WallCycles() - business.credit_started_cycle);
         business.prequery = 0U;
@@ -597,7 +658,7 @@ static int maintain(uint32_t now)
         return 1;
     }
 #endif
-#if THREE_BOARD_IP570_STATE3
+#if THREE_BOARD_IP570_STATE3 && !SC_DRIVE_NO_CORRECTION
     if (business.drive_share_pending) {
         if (issue(GW_PORT_P2, GW_IO_DRIVE_CORRECTION, CLIENT_DRIVE_CORRECTION_BYTES, 0U)!=0) {
             return business_fail(GW_BUS_LINK, now);
@@ -618,19 +679,25 @@ static int maintain(uint32_t now)
         return 1;
     }
     if (cache->stock < business.target_stock) {
-        RefillSlot *slot = &cache->slots[(unsigned)(cache->next_send % REFILL_SLOTS)];
+        RefillSlot *slot = &cache->slots[(unsigned)(cache->next_send % GW_REFILL_CACHE_SLOTS)];
         if (slot->state != 1U || slot->step != cache->next_send) { return 0; }
         if (issue(GW_PORT_P2, GW_IO_MATERIAL, WIRE_P2_COMPACT_MAX_BYTES, 0U) != 0) {
             return business_fail(GW_BUS_LINK, now);
         }
         request = &business.links[GW_PORT_P2].request;
         if (cache->fragment == 0U && business.state != GW_FLOW_PRELOAD) {
+#if GW_LIVE_REFILL_TRACE
+            business.refill_trace_ms = g_gateway_ms;
+            business.refill_trace_us = Timebase_Microseconds();
+            business.refill_trace_active = 1U;
+#endif
             Records_MetricMax(GW_METRIC_REFILL_START, RuntimeClock_WallCycles() - business.refill_started_cycle);
         }
         request->step = cache->next_send;
         if (refill_encode_fragment(cache, business.session.binding, request->tx) != 0) {
             return business_fail(GW_BUS_MATERIAL, now);
         }
+        if (cache->fragment == 0U) { InventoryTrace_Event('C', request->step); }
         return 1;
     }
     business.refill_active = 0U;
@@ -641,7 +708,7 @@ static int next_round_ready(void)
 {
     const GatewayPending *p2 = &business.links[GW_PORT_P2];
     if (!business.round.prepared || business.links[GW_PORT_P1].pending) { return 0; }
-#if THREE_BOARD_IP570_STATE3
+#if THREE_BOARD_IP570_STATE3 && !SC_DRIVE_NO_CORRECTION
     if (business.drive_share_pending) { return 0; }
 #endif
 #if THREE_BOARD_IP570_STATE3 && GW_ENABLE_MOTOR_SPI

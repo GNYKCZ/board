@@ -5,6 +5,13 @@
 #define GW_ENABLE_MOTOR_SPI 0
 #endif
 
+#ifndef GW_PREFILL_STOCK
+#define GW_PREFILL_STOCK 4U
+#endif
+#ifndef GW_LIVE_REFILL_TRACE
+#define GW_LIVE_REFILL_TRACE 0
+#endif
+
 #ifndef GW_POSITION_INTEGRAL
 #define GW_POSITION_INTEGRAL 0
 #endif

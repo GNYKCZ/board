@@ -2,8 +2,16 @@
 #ifndef MOTOR_REMOTE_H
 #define MOTOR_REMOTE_H
 #include <stdint.h>
+#include "../../Common/ip570_schedule.h"
 
 #define MR_FRAME_BYTES 64U
+#ifndef IP570_B_OPENLOOP
+#define IP570_B_OPENLOOP 0
+#endif
+#ifndef IP570_EXPERIMENT_D
+#define IP570_EXPERIMENT_D 0
+#endif
+#define IP570_LOCAL_EXPERIMENT (IP570_B_OPENLOOP || IP570_EXPERIMENT_D)
 #ifndef MR_INPUT_PUBLIC
 #define MR_INPUT_PUBLIC 1
 #endif
@@ -38,6 +46,17 @@
 #define MR_DRIVE_CAPTURE_ANGLE_Q16 13726 /* 12 degrees at takeover. */
 #endif
 #define MR_DRIVE_ANGLE_LIMIT_Q16 22876 /* 20 degrees. */
+#if MR_STATIONARY_TAKEOVER
+/* Legacy switch name: bounded-motion capture, not a zero-velocity gate.
+ * Q16 units: m, rad, m/s and rad/s respectively. No wire fields added. */
+#define MR_TAKEOVER_POSITION_SPAN_Q16 131 /* 2 mm over the preview window. */
+#define MR_TAKEOVER_ANGLE_SPAN_Q16 1144 /* 1 degree over the preview window. */
+#define MR_TAKEOVER_ANGLE_Q16 4575 /* +/-4 degrees at handover. */
+#define MR_TAKEOVER_SPEED_Q16 1966 /* +/-30 mm/s estimated cart speed. */
+#define MR_TAKEOVER_ANGULAR_SPEED_Q16 22876 /* +/-20 degrees/s estimated rate. */
+#define MR_TAKEOVER_POSITION_ERROR_Q16 66 /* 1 mm first-sample innovation. */
+#define MR_TAKEOVER_ANGLE_ERROR_Q16 400 /* 0.35 degree innovation. */
+#endif
 #if THREE_BOARD_IP570_DRIVE && (!THREE_BOARD_IP570_SHADOW || MR_INPUT_PUBLIC)
 #error Drive requires IP570 live-input mode
 #endif
@@ -57,8 +76,11 @@
 #define MR_IP570_VENDOR_MATCH_PROFILE 0x4950443DUL
 #define MR_IP570_REQUEST_ONLY_PROFILE 0x4950443EUL
 #define MR_IP570_OBSERVER_24_PROFILE 0x4950443FUL
-#define MR_IP570_M_NETDRIVE_PROFILE 0x49504440UL
+#define MR_IP570_M_NETDRIVE_PROFILE 0x49504452UL
 #define MR_SENSOR_PROFILE 0x53454e53UL
+#if IP570_SCHEDULE_REPLAY && (THREE_BOARD_IP570_VENDOR_MATCH || MR_STATIONARY_TAKEOVER || MR_LOW_SPEED_COMP)
+#error The scheduling fixture requires the base three-state applied-voltage controller
+#endif
 #if MR_LONG_RUN
 #if !MR_INPUT_PUBLIC && !THREE_BOARD_IP570_SHADOW
 #error The 4096-step profile uses public input and virtual application only
@@ -102,6 +124,12 @@
 #define MR_PROFILE MR_SENSOR_PROFILE
 #define MR_MAX_STEPS 24U
 #endif
+#if IP570_SCHEDULE_REPLAY
+#define MR_WIRE_PROFILE (MR_PROFILE ^ (0x80000000UL | (IP570_SCHEDULE_B << 24)))
+#include "ip570_schedule_fixture.h"
+#else
+#define MR_WIRE_PROFILE MR_PROFILE
+#endif
 #define MR_PERIOD_US 20000U
 #define MR_DEADLINE_US 9000U
 #if THREE_BOARD_IP570_DRIVE
@@ -134,9 +162,32 @@
 /* Caller validates supply (7 to 14 V) and the command frame first. */
 int32_t MrDrivePwm(int64_t request, uint32_t supply_mv);
 #if THREE_BOARD_IP570_VENDOR_MATCH >= 6 && THREE_BOARD_IP570_VENDOR_MATCH <= 8
-#define MR_MOTION_FF_LIMIT_MV 520
+#define MR_MOTION_FF_LIMIT_MV 0
 #define MR_MOTION_FF_LIMIT_Q32 ((INT64_C(4294967296) * MR_MOTION_FF_LIMIT_MV) / 1000)
-int32_t MrMotionFeedforwardMv(int32_t travel_q16, int64_t request_q32, int32_t previous_mv);
+#define MR_MOTION_FF_ON_MV 600U
+#define MR_MOTION_FF_OFF_MV 500U
+#define MR_MOTION_FF_ON_COUNTS 3U
+#define MR_MOTION_FF_OFF_COUNTS 1U
+#define MR_MOTION_FF_CONFIRM 2U
+#define MR_MOTION_FF_ZERO_SAMPLES 2U
+#define MR_MOTION_FF_RISE_MV 150U
+#ifndef MR_MOTION_FF_SPEED_WINDOW
+#define MR_MOTION_FF_SPEED_WINDOW 3
+#endif
+#if MR_MOTION_FF_SPEED_WINDOW < 1 || MR_MOTION_FF_SPEED_WINDOW > 3
+#error MR_MOTION_FF_SPEED_WINDOW must be 1, 2 or 3 samples
+#endif
+typedef struct {
+    int32_t positions[4];
+    uint64_t last_step;
+    int32_t previous_mv;
+    int8_t direction, candidate;
+    uint8_t samples, confirmed, zero_samples;
+} MrMotionFfState;
+void MrMotionFfReset(MrMotionFfState *state);
+/* Once per valid result, using raw encoder counts in the position coordinate. */
+int32_t MrMotionFeedforwardUpdate(MrMotionFfState *state, int32_t position_counts,
+                                  uint64_t step, int64_t request_q32, uint32_t supply_mv);
 #endif
 #if MR_LOW_SPEED_COMP
 #define MR_TRIM_Q32_SCALE INT64_C(262144)
@@ -158,6 +209,11 @@ int16_t MrLowSpeedTrim(MrLowSpeedState *state, int32_t position, int32_t angle, 
 
 enum MrType { MR_HELLO=1, MR_START=2, MR_MEAS=3, MR_READ=4,
               MR_RESULT=5, MR_VIRTUAL_APPLIED=6, MR_PREPARED=7, MR_APPLIED=8, MR_ARMED=9, MR_PREVIEW=10 };
+#if IP570_B_OPENLOOP
+#define MR_B_X_Q16 1310
+#define MR_B_GUARD_X_Q16 2621
+#define MR_B_GUARD_ANGLE_Q16 8006
+#endif
 enum MrState { MR_WAIT_START, MR_IDLE, MR_ADC, MR_SEND_Y,
                MR_WAIT_RESULT, MR_READ_RESULT, MR_WAIT_BOUNDARY,
                MR_SEND_ACK, MR_DONE, MR_FAULT, MR_WAIT_APPLY };

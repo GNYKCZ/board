@@ -25,7 +25,12 @@
 #define DZ_TRIM_PROGRESS_Q16 66    /* 1 mm of progress clears the attempt count */
 #define DZ_TRIM_UNLOCK_Q16   131   /* 2 mm of change re-arms a locked supplement */
 #define DZ_TRIM_DWELL        10U   /* 200 ms of confirmed stillness */
+#ifndef DZ_TRIM_PULSE
 #define DZ_TRIM_PULSE        6U    /* burst cap; a detected motion ends it earlier */
+#endif
+#if DZ_TRIM_PULSE < 1U
+#error DZ_TRIM_PULSE must include at least the trigger sample
+#endif
 #define DZ_TRIM_COOLDOWN     15U   /* 300 ms between bursts */
 #define DZ_TRIM_ATTEMPTS     2U    /* no-motion bursts before the lockout */
 #define DZ_TRIM_BREAKAWAY_POS_MV 2600

@@ -1,10 +1,11 @@
 /* Last modified: 2026-11-07 15:27:04 UTC+8. */
 #include "session_wire.h"
 #include "p1_link.h"
+#include "../../Common/ip570_schedule.h"
 #include <string.h>
 
 #if defined(THREE_BOARD_IP570_STATE3) && THREE_BOARD_IP570_STATE3
-#define BOOT_WIRE_VERSION 6U
+#define BOOT_WIRE_VERSION (6U + IP570_SCHEDULE_REPLAY + IP570_SCHEDULE_B)
 #elif THREE_BOARD_IP570_DRIVE
 #define BOOT_WIRE_VERSION 3U
 #else

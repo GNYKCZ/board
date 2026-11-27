@@ -3,8 +3,13 @@
 
 int main(void)
 {
+#if IP570_LOCAL_EXPERIMENT
+    /* If ADC initialization failed after UART setup, report the fault to the PC. */
+    (void)MrInit();
+#else
     if (MrInit()!=0) {
         for (;;) { }
     }
+#endif
     for (;;) { MrPoll(); }
 }

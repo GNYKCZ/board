@@ -7,6 +7,7 @@
 #include "board_transport.h"
 #include "test_records.h"
 #include "peer_service.h"
+#include "peer_export.h"
 #include "../../Common/run_events.h"
 
 int main(void)
@@ -24,6 +25,9 @@ int main(void)
         if (g_board.errors) { g_board.initialized=0U; }
     }
     if (g_board.initialized) {
+#if LIVE52_INVENTORY_TRACE
+        PeerExport_Enable();
+#endif
         Transport_Init();
         PeerService_Init();
     }
@@ -33,6 +37,9 @@ int main(void)
         test_records_metric_max(&g_test_records, PEER_METRIC_IRQ_POLL, RunEvents_TakeLatency(), g_peer_service.row+1U);
         if (g_board.initialized) {
             work=PeerService_Poll();
+#if LIVE52_INVENTORY_TRACE
+            work|=PeerExport_InventoryPoll();
+#endif
         }
 #if BOARD_OLED_ENABLED
         if (!g_board.initialized) {
