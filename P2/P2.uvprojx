@@ -336,7 +336,7 @@
             <v6Rtti>0</v6Rtti>
             <VariousControls>
               <MiscControls>--c99</MiscControls>
-              <Define>USE_STDPERIPH_DRIVER,STM32F10X_MD,THREE_BOARD_LONG_RUN=1,THREE_BOARD_IP570=1,THREE_BOARD_IP570_SHADOW=1,THREE_BOARD_IP570_DRIVE=1,THREE_BOARD_IP570_STATE3=1,THREE_BOARD_IP570_VENDOR_MATCH=8</Define>
+              <Define>USE_STDPERIPH_DRIVER,STM32F10X_MD,THREE_BOARD_LONG_RUN=1,THREE_BOARD_IP570=1,THREE_BOARD_IP570_SHADOW=1,THREE_BOARD_IP570_DRIVE=1,THREE_BOARD_IP570_STATE3=1,THREE_BOARD_IP570_VENDOR_MATCH=8,IP570_PUBLIC_CORRECTION_TEST_SEED=1</Define>
               <Undefine />
               <IncludePath>.\Include;..\Common;..\Platform;.\Libraries\CMSIS;.\Libraries\STM32F10x_StdPeriph_Driver\inc;..\Gateway\PROTOCOL;..\Gateway\HARDWARE\USART2_P1;..\Gateway\CONFIG</IncludePath>
             </VariousControls>

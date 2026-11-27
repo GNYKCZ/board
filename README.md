@@ -12,3 +12,5 @@
 连接顺序为 M↔G、G↔P1、G↔P2 和 P1↔P2。源码内部的 `THREE_BOARD` 标识指 G、P1、P2 协议子系统。完整实驱原型还包括 M，四个工程都需参与构建。
 
 [构建说明](docs/IP570_PROFILE52_S2.md) · [主控与底板原理图、芯片手册](docs/hardware/ip570/README.md)
+
+[四板编译产物与 SHA-256 清单](firmware/live52-s2/README.md)
