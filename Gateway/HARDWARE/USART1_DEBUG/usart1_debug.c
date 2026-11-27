@@ -6,6 +6,7 @@
 #include "three_board_test.h"
 #include "timebase.h"
 #include "gateway.h"
+#include "../../../Common/inventory_trace.h"
 #if GW_ENABLE_MOTOR_SPI
 #include "motor_test.h"
 #include "motor_remote.h"
@@ -35,16 +36,37 @@ int USART1Debug_Init(void)
     uart.USART_BaudRate = GW_USART1_DEBUG_BAUD;
     USART_Init(USART1, &uart);
     USART_Cmd(USART1, ENABLE);
-#if GW_ENABLE_MOTOR_SPI && THREE_BOARD_IP570_DRIVE
+#if GW_ENABLE_MOTOR_SPI && THREE_BOARD_IP570_DRIVE && !IP570_B_OPENLOOP
     /* 逐拍文本由低优先级 TXE 中断发送，主循环继续计算和补料。 */
     NVIC_ClearPendingIRQ(USART1_IRQn);
     NVIC_SetPriority(USART1_IRQn,6U);
+#if IP570_EXPERIMENT_C
+    USART1->CR1 |= USART_CR1_RXNEIE;
+#endif
     NVIC_EnableIRQ(USART1_IRQn);
 #endif
 #endif
     return 0;
 }
 
+#if IP570_B_OPENLOOP
+/* The PC verifies the B version over COM16 before arming M. No run command,
+ * closed-loop scheduling, or periodic text is active on this target. */
+void USART1Debug_Poll(void)
+{
+    static const char reply[]="GB,DIRECT,1\r\n";
+    static unsigned sent=sizeof(reply)-1U;
+    uint32_t sr=USART1->SR;
+    if (sr&(USART_SR_RXNE|USART_SR_ORE|USART_SR_FE|USART_SR_NE)) {
+        uint8_t value=(uint8_t)USART1->DR;
+        if (!(sr&(USART_SR_ORE|USART_SR_FE|USART_SR_NE)) &&
+            value=='b' && sent==sizeof(reply)-1U) { sent=0; }
+    }
+    if (sent<sizeof(reply)-1U && (sr&USART_SR_TXE)) { USART1->DR=reply[sent++]; }
+}
+#elif IP570_EXPERIMENT_C
+#include "experiment_c_serial.inc"
+#else
 
 #if GW_ENABLE_USART1_DEBUG
 static char line[256];
@@ -52,6 +74,9 @@ static volatile unsigned sent,length;
 static unsigned quiet,manual,start_reply;
 static int start_result;
 static uint32_t last_error=~0U;
+#if GW_LIVE_REFILL_TRACE
+static unsigned refill_manual;
+#endif
 #if !GW_ENABLE_MOTOR_SPI || !THREE_BOARD_IP570_DRIVE
 static uint32_t last_tick,last_status=~0U,last_phase=~0U,last_done=~0U;
 #endif
@@ -72,7 +97,7 @@ static void number(uint32_t value)
     do { reversed[used++]=(char)('0'+value%10U); value/=10U; } while (value);
     while (used && length<sizeof(line)-2U) { line[length++]=reversed[--used]; }
 }
-#if GW_ENABLE_MOTOR_SPI && THREE_BOARD_IP570_DRIVE && !GW_STATE3_DISPLAY_TRACE
+#if GW_ENABLE_MOTOR_SPI && THREE_BOARD_IP570_DRIVE && (!GW_STATE3_DISPLAY_TRACE || IP570_SCHEDULE_TELEMETRY || GW_IP570_MODEL_TRACE || GW_E3_DISTURBANCE)
 static void signed_number(int32_t value)
 {
     if (value<0) { text("-"); number(0U-(uint32_t)value); }
@@ -191,10 +216,30 @@ static int make_progress(void)
     if (!event || event>=sizeof(messages)/sizeof(messages[0])) { return 0; }
     sent=length=0U; text("G ");
 #if GW_ENABLE_MOTOR_SPI
+#if IP570_SCHEDULE_TELEMETRY
+    if (event==PROGRESS_REPLAY_START) {
+        unsigned i;
+        text("REPLAY STARTED");
+        timing_value(" profile=",g_motor_test.profile);
+        timing_value(" preview=",g_motor_test.initial_preview);
+        timing_value(" session_hi=",g_motor_timing.session_hi);
+        timing_value(" session_lo=",g_motor_timing.session_lo);
+        for (i=0U;i<3U;++i) {
+            text(" "); signed_number(g_motor_test.preview_state[i]);
+        }
+        end_line();
+        return 1;
+    }
+#endif
+    if (IP570_SCHEDULE_REPLAY && event==PROGRESS_DRIVE_ACTIVE) {
+        text("REPLAY ACTIVE; VIRTUAL APPLICATION ACKNOWLEDGED");
+        end_line();
+        return 1;
+    }
     if (event==PROGRESS_PREPARED) {
         text(THREE_BOARD_IP570_DRIVE?"FOUR BOARDS READY; PRESS M KEY PA5":"FOUR BOARDS READY; SEND S");
 #if THREE_BOARD_IP570_VENDOR_MATCH == 8
-        text("; QX26480 R=5.21 S=0.15 M-FF520mV 12V");
+        text("; PROFILE52 ACK CORRECTION FF0 TRAVEL200MM 12V");
 #elif THREE_BOARD_IP570_VENDOR_MATCH == 7
         text("; QX22500 R=3 S=0.15 M-FF520mV 12V");
 #elif THREE_BOARD_IP570_VENDOR_MATCH == 6
@@ -259,6 +304,8 @@ static int make_progress(void)
         text("; IP570 D10; CSV5 Q16; PA5; UART2=");
 #elif GW_DEADZONE_TRIM
         text("; IP570 D10; CSV5 Q16 DZ; PA5; UART2=");
+#elif GW_IP570_MODEL_TRACE
+        text("; IP570 D10; CSV6 MM DEGx100 Vx10 REQmV APPLYus; PA5; UART2=");
 #elif GW_STATE3_FULL_TRACE
         text("; IP570 D10; CSV4 MM DEGx100 Vx10; PA5; UART2=");
 #else
@@ -286,7 +333,7 @@ static int make_progress(void)
         text(" PROFILE=IP570-V");
 #endif
 #if THREE_BOARD_IP570_VENDOR_MATCH == 8
-        text("; QX26480 R=5.21 S=0.15 M-FF520mV 12V");
+        text("; PROFILE52 ACK CORRECTION FF0 TRAVEL200MM 12V");
 #elif THREE_BOARD_IP570_VENDOR_MATCH == 7
         text("; QX22500 R=3 S=0.15 M-FF520mV 12V");
 #elif THREE_BOARD_IP570_VENDOR_MATCH == 6
@@ -311,7 +358,7 @@ static int make_progress(void)
     return 1;
 }
 #if GW_ENABLE_MOTOR_SPI && THREE_BOARD_IP570_DRIVE
-#if GW_STATE3_DISPLAY_TRACE
+#if GW_STATE3_DISPLAY_TRACE && !IP570_SCHEDULE_TELEMETRY
 static void trace_fixed3(int64_t milli)
 {
     uint64_t magnitude=(uint64_t)(milli<0?-milli:milli);
@@ -328,7 +375,8 @@ static int64_t trace_scale_q16(int32_t value, int32_t scale)
     int64_t scaled=(int64_t)value*scale;
     return (scaled+(scaled<0?-32768:32768))/65536;
 }
-#else
+#endif
+#if !GW_STATE3_DISPLAY_TRACE || IP570_SCHEDULE_TELEMETRY || GW_IP570_MODEL_TRACE || GW_E3_DISTURBANCE
 static void trace_number(int32_t value)
 {
     text(","); signed_number(value);
@@ -354,11 +402,37 @@ static int make_trace(void)
         g_gateway_records.status!=GW_FAIL) { return 0; }
     trace=&g_motor_test.trace[slot];
     sent=length=0U;
+#if IP570_SCHEDULE_TELEMETRY
+    text("IP570,");
+    number(logged_steps+1U);
+    trace_number(g_motor_test.y[slot][0]);
+    trace_number(g_motor_test.y[slot][1]);
+    {
+        uint64_t request=(uint64_t)g_motor_test.u[slot];
+        trace_number((int32_t)(request>>32));
+        text(","); number((uint32_t)request);
+    }
+    trace_number(trace->applied_deci_mv);
+    trace_number(trace->pwm);
+    trace_number(trace->supply_mv);
+    trace_number(trace->m_sample);
+    trace_number(trace->m_command);
+    trace_number(trace->m_boundary);
+    trace_number(trace->g_measurement);
+    trace_number(trace->g_publish);
+    trace_number(trace->g_ack);
+    trace_number(trace->g_ready);
+    trace_number(trace->stock);
+#else
     number(logged_steps+1U);
 #if GW_STATE3_DISPLAY_TRACE
     trace_fixed3(trace_scale_q16(g_motor_test.y[slot][0],1000000)); /* mm */
     trace_fixed3(trace_scale_q16(g_motor_test.y[slot][1],5729578)); /* deg x 100 */
     trace_fixed3(trace->applied_deci_mv); /* V x 10 */
+#if GW_IP570_MODEL_TRACE
+    trace_number((int32_t)(g_motor_test.u[slot]*1000/INT64_C(4294967296)));
+    trace_number(trace->apply_age_us);
+#endif
 #elif THREE_BOARD_IP570_STATE3
 #if GW_STATE3_FULL_TRACE
     trace_number(g_motor_test.y[slot][0]);
@@ -387,7 +461,23 @@ static int make_trace(void)
     trace_number((int32_t)(g_motor_test.u[slot]*1000/INT64_C(4294967296))-trace->applied_mv);
     trace_number(trace->limit_flags);
 #endif
+#endif
     line[length++]='\n';
+#if GW_E3_DISTURBANCE
+    if (logged_steps+1U>=E3_DIST_TRACE_FIRST && logged_steps+1U<=E3_DIST_TRACE_LAST) {
+        text("DP,"); number(logged_steps+1U);
+        trace_number(g_motor_test.y[slot][0]);
+        trace_number(g_motor_test.y[slot][1]);
+        trace_number((int32_t)(g_motor_test.u[slot]*1000/INT64_C(4294967296)));
+        trace_number(trace->disturbance_result==E3_DIST_INJECTED?-E3_DIST_MAG_MV:0);
+        trace_number(trace->disturbance_pwm);
+        trace_number(trace->disturbance_supply);
+        trace_number(trace->disturbance_sample);
+        trace_number(trace->disturbance_boundary);
+        trace_number(trace->disturbance_result);
+        line[length++]='\n';
+    }
+#endif
     ++logged_steps;
     return 1;
 }
@@ -441,6 +531,12 @@ void USART1Debug_Poll(void)
                 start_reply=1U; quiet=0U;
             }
             if (command=='m' && !Records_ExportBusy()) { motor_manual=1U; }
+#if GW_E3_DISTURBANCE
+            if (command=='i' && !Records_ExportBusy()) {
+                MotorTest_DisturbanceArm();
+                motor_manual=1U;
+            }
+#endif
 #if THREE_BOARD_IP570_DRIVE
             if (command=='t' && !Records_ExportBusy()) { timing_manual=3U; }
             if (command=='b' && !Records_ExportBusy() && !g_motor_test.ready &&
@@ -448,9 +544,27 @@ void USART1Debug_Poll(void)
 #endif
 #endif
             if (command=='d' && !Records_ExportBusy()) { manual=1U; }
+#if GW_LIVE_REFILL_TRACE
+            if (command=='r' && !Records_ExportBusy()) { refill_manual=1U; }
+#endif
         }
     }
     if (!Records_ExportBusy() && sent==length) {
+#if GW_LIVE_REFILL_TRACE
+        if (refill_manual) {
+            const GatewayRefillTiming *stats = &g_gateway_refill_timing;
+            sent=length=0U; refill_manual=0U;
+            text("RF stock="); number(GW_PREFILL_STOCK);
+            text(" n="); number(stats->count);
+            text(" min_us="); number(stats->min_us);
+            text(" max_us="); number(stats->max_us);
+            text(" sum_us="); number(stats->sum_us);
+            text(" invalid="); number(stats->invalid);
+            text(" empty="); number(stats->empty_before_next);
+            text(" min_after="); number(stats->min_stock_before_next);
+            end_line();
+        } else
+#endif
 #if GW_ENABLE_MOTOR_SPI && THREE_BOARD_IP570_DRIVE
         if (timing_manual) { make_timing(); }
         else if (startup_manual) {
@@ -498,6 +612,17 @@ void USART1Debug_Poll(void)
             text(" profile="); number(g_motor_test.profile);
             text(" spi_err="); number(g_gm.error);
             text(" frames="); number(g_gm.transactions);
+#if GW_LIVE_REFILL_TRACE
+            text(" stock="); number(GW_PREFILL_STOCK);
+#endif
+#if LIVE52_INVENTORY_TRACE
+            text(" inventory=1");
+#endif
+#if GW_E3_DISTURBANCE
+            text(" dist="); number(MotorTest_DisturbanceState());
+            text(" dist_mv="); number(E3_DIST_MAG_MV);
+            text(" dist_settle="); number(E3_DIST_REQUIRE_SETTLED);
+#endif
 #if !THREE_BOARD_IP570_DRIVE
             text(" rearm_us="); number(g_gm.max_rearm_us);
 #endif
@@ -520,6 +645,12 @@ void USART1Debug_Poll(void)
             ) &&
             (last_status==~0U || (uint32_t)(g_gateway_ms-last_tick)>=250U)) { make_status(); }
 #endif
+#if LIVE52_INVENTORY_TRACE
+        if (!quiet && sent == length) {
+            sent = 0U;
+            length = InventoryTrace_Line(line);
+        }
+#endif
     }
     if (USART1->SR & USART_SR_TXE) {
         uint8_t byte;
@@ -534,3 +665,5 @@ void USART1Debug_Poll(void)
     }
 #endif
 }
+
+#endif /* IP570_B_OPENLOOP */

@@ -38,6 +38,9 @@ static volatile uint32_t supply_sum;
 static uint8_t supply_triggered;
 static volatile uint16_t angle_age_us, angle_spread, supply_raw_mv;
 static volatile uint32_t adc_fault_detail;
+#if IP570_EXPERIMENT_D
+static volatile uint16_t d_adc_monitor_age_us;
+#endif
 typedef struct {
     uint16_t samples[MR_ADC_WINDOW];
     uint16_t spread, age_us, tick, supply_mv;
@@ -71,7 +74,11 @@ static uint32_t step;
 static uint8_t dump_active;
 static uint8_t have_cs;
 static uint64_t boot_id, prepared_session;
+#if IP570_LOCAL_EXPERIMENT
+static volatile uint32_t heartbeat_ticks;
+#else
 static uint32_t heartbeat_ticks;
+#endif
 static uint16_t now_us(void);
 static uint16_t elapsed(uint16_t start);
 #if THREE_BOARD_IP570_DRIVE
@@ -84,24 +91,38 @@ static uint32_t key_after_count;
 static volatile int32_t pending_pwm;
 #if THREE_BOARD_IP570_VENDOR_MATCH == 6
 static int32_t motion_ff_mv;
+static MrMotionFfState motion_ff;
 #endif
 #if MR_LOW_SPEED_COMP
 static MrLowSpeedState low_speed;
 #endif
 static int32_t pre_state[4], pre_position, pre_angle;
 #if MR_STATIONARY_TAKEOVER
-/* Seven snapshots span six 20 ms intervals. Q16 bounds allow one encoder
- * count including rounding (8 units), and about 0.1 degree (114 units). */
-enum { STILL_SAMPLES=7, STILL_POSITION_Q16=8, STILL_ANGLE_Q16=114 };
+/* Keep the legacy names for the existing mode. Three latest snapshots
+ * estimate velocity over 40 ms; up to seven bound the recent excursion. */
+enum { STILL_SAMPLES=7, TAKEOVER_MIN_SAMPLES=3 };
 static int32_t still_samples[STILL_SAMPLES][2];
+static int32_t takeover_velocity, takeover_angular_velocity;
+static int32_t takeover_position, takeover_angle;
 static unsigned still_index, still_count, capture_retries;
 static uint8_t pre_still, capture_check, capture_retry;
 #else
 static int32_t pre_velocity, pre_angular_velocity;
 static unsigned pre_upright_count;
 #endif
-static uint8_t key_released, key_high_tracking;
+#if IP570_LOCAL_EXPERIMENT
+static volatile uint8_t key_released;
+#else
+static uint8_t key_released;
+#endif
+static uint8_t key_high_tracking;
 static uint16_t key_edge_at, key_high_at;
+#if IP570_LOCAL_EXPERIMENT
+static uint32_t open_b_reset_flags;
+static volatile uint8_t open_b_listening, open_b_running;
+static volatile uint8_t open_b_key_pending;
+static volatile uint16_t open_b_key_tick;
+#endif
 static int key_preview_requested(void)
 {
 #if MR_STATIONARY_TAKEOVER
@@ -119,7 +140,8 @@ static void key_poll(void)
         key_high_tracking=0;
         if (key_edge && elapsed(key_edge_at)>=5000U) {
             key_edge=0;
-            if (key_ready && pre_count>=2U && key_released && g_mr.state==MR_WAIT_START) {
+            if (key_ready && pre_count>=2U && key_released && g_mr.state==MR_WAIT_START
+                ) {
                 key_request=1; key_after_count=pre_count; key_released=0; hello_due=1;
             }
         }
@@ -167,6 +189,9 @@ static void stop(enum MrFault fault)
     uint32_t key=__get_PRIMASK();
     __disable_irq();
     motor_zero();
+#if THREE_BOARD_IP570_VENDOR_MATCH == 6
+    MrMotionFfReset(&motion_ff); motion_ff_mv=0;
+#endif
 #if THREE_BOARD_IP570_DRIVE
     if (g_mr.state!=MR_FAULT) {
         timing.fault_tick=now_us();
@@ -304,7 +329,8 @@ static int begin_spi(uint8_t type, enum MrState expected, enum MrState next)
         MrPut64(tx+48,prepared_session);
 #if THREE_BOARD_IP570_DRIVE
         MrPut32(tx+56,(adc_fault_detail<<8)|
-                (g_mr.state==MR_WAIT_START && key_ready && pre_count>=2U?2U:0U));
+                (g_mr.state==MR_WAIT_START && key_ready && pre_count>=2U
+                 ?2U:0U));
 #endif
     }
 #if THREE_BOARD_IP570_DRIVE
@@ -391,6 +417,13 @@ static void finish_spi(void)
 int MrInit(void)
 {
     unsigned i;
+#if IP570_LOCAL_EXPERIMENT
+    open_b_reset_flags=RCC->CSR & UINT32_C(0xFC000000);
+    RCC->CSR |= 1U<<24; /* Capture and then clear reset flags for the next boot. */
+#endif
+#if THREE_BOARD_IP570_VENDOR_MATCH == 6
+    MrMotionFfReset(&motion_ff); motion_ff_mv=0;
+#endif
     g_mr.state=MR_WAIT_START;
     RCC->APB2ENR |= (1U<<3)|(1U<<2)|1U;
     GPIOB->BRR=(1U<<12)|(1U<<13);
@@ -419,8 +452,12 @@ int MrInit(void)
     GPIOA->CRL &= ~(0xfU<<12); /* PA3 analog. */
     GPIOA->CRL=(GPIOA->CRL&~(0xfU<<20))|(8U<<20); /* PA5 stop key. */
     GPIOA->BSRR=1U<<5;
+#if IP570_LOCAL_EXPERIMENT
+    GPIOB->CRL=(GPIOB->CRL&~0xfffff000U)|0x44444000U; /* SPI pins idle, PB6/7 encoder. */
+#else
     GPIOB->CRL=(GPIOB->CRL&~0xfffff000U)|0x44b4b000U;
     /* PB3 AF clock, PB4 input, PB5 AF MOSI, PB6/7 encoder. */
+#endif
     TIM4->CR1=0; TIM4->DIER=0; TIM4->PSC=0; TIM4->ARR=65535;
     TIM4->CCMR1=0x3131; TIM4->SMCR=3; TIM4->CCER=0;
     TIM4->EGR=1; encoder_origin_init(); TIM4->SR=0; TIM4->CR1=1;
@@ -438,17 +475,28 @@ int MrInit(void)
 #endif
     TIM2->CR1=0; TIM2->PSC=71; TIM2->ARR=65535;
     TIM2->EGR=1; TIM2->CNT=0; TIM2->SR=0; TIM2->DIER=0; TIM2->CR1=1;
+#if !IP570_LOCAL_EXPERIMENT
     SPI1->CR1=(1U<<9)|(1U<<8)|(4U<<3)|(1U<<2)|(1U<<6);
     DMA1_Channel2->CPAR=(uint32_t)&SPI1->DR;
     DMA1_Channel3->CPAR=(uint32_t)&SPI1->DR;
+#else
+    RCC->APB2ENR |= 1U<<14; /* Report ADC startup faults over COM14. */
+    USART1->BRR=625; USART1->CR1=(1U<<13)|(1U<<3)|(1U<<2); /* 115200. */
+#endif
     if (!adc_init()) { return -1; }
     /* Stabilization after powering ADC, before triggering conversions. */
     for (i=0; i<7200; ++i) { __NOP(); }
+#if !IP570_LOCAL_EXPERIMENT
     RCC->APB2ENR |= 1U<<14; /* USART1 clock for the USB-UART bridge. */
     USART1->BRR=625; USART1->CR1=(1U<<13)|(1U<<3)|(1U<<2); /* 115200. */
+#endif
     AFIO->EXTICR[1] &= ~(0xfU<<4); /* PA5 local stop. */
     AFIO->EXTICR[3] &= ~(0xfU<<8); /* PA14 READY. */
+#if IP570_LOCAL_EXPERIMENT
+    EXTI->IMR=1U<<5; /* This target has no Gateway READY/SPI session. */
+#else
     EXTI->IMR=(1U<<5)|(1U<<14);
+#endif
     EXTI->RTSR=1U<<14; EXTI->FTSR=1U<<5;
     EXTI->PR=(1U<<5)|(1U<<14);
     NVIC_SetPriorityGrouping(3); /* All four implemented priority bits preempt. */
@@ -474,9 +522,12 @@ int MrInit(void)
     TIM3->CR1=0x81;
     TIM2->SR=0; TIM2->DIER=4U|8U;
 #endif
+#if IP570_LOCAL_EXPERIMENT
+    g_mr.state=MR_IDLE;
+#endif
     return 0;
 }
-#if THREE_BOARD_IP570_DRIVE
+#if THREE_BOARD_IP570_DRIVE && !IP570_SCHEDULE_REPLAY
 static int adc_snapshot(void)
 {
     unsigned i, left, write_at, advanced, minimum=4095U, maximum=0U;
@@ -518,9 +569,16 @@ void TIM1_UP_IRQHandler(void)
         if (g_mr.state==MR_WAIT_START) {
             if (pre_adc) { adc_fail(11U); goto finished; }
             pre_tick=now_us(); pre_encoder=(uint16_t)TIM4->CNT;
+#if IP570_SCHEDULE_REPLAY
+            pre_state[0]=IP570_FIXTURE_Z1; pre_state[1]=IP570_FIXTURE_Z2;
+            preview_tick=pre_tick;
+            ++pre_count;
+            if (!key_ready || key_preview_requested()) { preview_due=1; }
+#else
             adc_done=0;
             if (!adc_snapshot()) { goto finished; }
             pre_adc=1;
+#endif
         }
 #endif
         goto finished;
@@ -528,11 +586,13 @@ void TIM1_UP_IRQHandler(void)
     ++g_mr.ticks;
     if (g_mr.state==MR_DONE || g_mr.state==MR_FAULT) { goto finished; }
     if (g_mr.state!=MR_IDLE || spi_active) { stop(MR_OVERRUN); goto finished; }
+#if !IP570_LOCAL_EXPERIMENT
     if (!(GPIOA->IDR&(1U<<5))
 #if THREE_BOARD_IP570_DRIVE
         && key_released
 #endif
         ) { stop(MR_LOCAL_STOP); goto finished; }
+#endif
     {
         uint16_t sample=now_us();
 #if MR_LONG_RUN
@@ -561,7 +621,12 @@ void TIM1_UP_IRQHandler(void)
 #endif
     TIM2->DIER |= 2U;
     adc_done=0; ready_event=0; boundary_done=0;
-#if THREE_BOARD_IP570_DRIVE
+#if IP570_SCHEDULE_REPLAY
+    CURRENT_RECORD.adc_done=now_us();
+    CURRENT_RECORD.supply_mv=IP570_FIXTURE_SUPPLY_MV;
+    supply_raw_mv=IP570_FIXTURE_SUPPLY_MV;
+    adc_done=1;
+#elif THREE_BOARD_IP570_DRIVE
     if (!adc_snapshot()) { adc_fail(10U); goto finished; }
     CURRENT_RECORD.adc_done=now_us();
     CURRENT_RECORD.supply_mv=(supply_sum*36300U+16384U)/32768U;
@@ -583,13 +648,22 @@ void TIM2_IRQHandler(void)
         TIM2->SR=0xfffdU;
 #if THREE_BOARD_IP570_DRIVE
         if (g_mr.state==MR_WAIT_APPLY) {
-            int32_t pwm=pending_pwm;
             unsigned age=elapsed(CURRENT_RECORD.sample_tick);
+#if !IP570_SCHEDULE_REPLAY
+            int32_t pwm;
+#endif
             if (age<MR_APPLY_US || age>MR_BOUNDARY_LATEST_US) {
                 stop(MR_APPLY_TIMEOUT);
                 return;
             }
             TIM2->CCR1=(uint16_t)(CURRENT_RECORD.sample_tick+MR_ACK_DEADLINE_US);
+#if IP570_SCHEDULE_REPLAY
+            CURRENT_RECORD.applied_pwm=IP570_FIXTURE_PWM(step);
+            CURRENT_RECORD.boundary_tick=now_us();
+            boundary_done=1;
+            g_mr.state=MR_WAIT_BOUNDARY;
+#else
+            pwm=pending_pwm;
             /* Keep the previous duty until the scheduled transition. Blank the
              * bridge until the carrier latches the new compare value. */
             TIM3->CCER &= ~(1U<<12);
@@ -598,6 +672,7 @@ void TIM2_IRQHandler(void)
             TIM3->CCR4=(uint32_t)(pwm<0?-pwm:pwm);
             g_mr.state=MR_WAIT_BOUNDARY;
             TIM3->SR=0xfffeU; TIM3->DIER=1;
+#endif
         } else {
             stop(g_mr.state==MR_WAIT_BOUNDARY || g_mr.state==MR_SEND_ACK?MR_APPLY_TIMEOUT:MR_COMMAND_TIMEOUT);
         }
@@ -612,7 +687,16 @@ void TIM2_IRQHandler(void)
         uint16_t due=(uint16_t)TIM2->CCR2;
         TIM2->SR=0xfffbU;
         /* The monitor runs after this conversion and before the next one. */
-        if (elapsed(due)>=50U) { adc_fail(5U); return; }
+        {
+            uint16_t age=elapsed(due);
+            if (age>=50U) {
+#if IP570_EXPERIMENT_D
+                d_adc_monitor_age_us=age;
+#endif
+                adc_fail(5U);
+                return;
+            }
+        }
         if (left>MR_ADC_RING || (angle_dma_left+MR_ADC_RING-left)%MR_ADC_RING!=1U) {
             adc_fail(6U); return;
         }
@@ -630,7 +714,11 @@ void TIM2_IRQHandler(void)
             raw=ADC2->DR&4095U;
             supply_raw_mv=(uint16_t)((raw*36300U+2048U)/4096U);
             /* 新鲜原始电压用于运行保护，八点均值用于 PWM 和回执。 */
+#if IP570_LOCAL_EXPERIMENT
+            if (open_b_running &&
+#else
             if ((g_mr.state==MR_WAIT_APPLY || (g_mr.state>=MR_IDLE && g_mr.state<=MR_SEND_ACK)) &&
+#endif
                 (raw*36300U<7000U*4096U || raw*36300U>14000U*4096U)) {
                 stop(MR_RANGE_ERROR); return;
             }
@@ -688,7 +776,13 @@ void EXTI9_5_IRQHandler(void)
 {
     if (EXTI->PR&(1U<<5)) {
         EXTI->PR=1U<<5;
-#if THREE_BOARD_IP570_DRIVE
+#if IP570_LOCAL_EXPERIMENT
+        if (open_b_running && key_released) { stop(MR_LOCAL_STOP); }
+        else if (open_b_listening && key_released && !open_b_key_pending) {
+            open_b_key_tick=now_us();
+            open_b_key_pending=1;
+        }
+#elif THREE_BOARD_IP570_DRIVE
         if (g_mr.state==MR_WAIT_START) {
             if (key_request && key_released) { stop(MR_LOCAL_STOP); }
             else if (key_ready && key_released) { key_edge_at=now_us(); key_edge=1; }
@@ -705,7 +799,7 @@ void TIM3_IRQHandler(void)
     __disable_irq();
     if (TIM3->SR&1U) {
         TIM3->SR=0xfffeU; TIM3->DIER=0;
-        if (g_mr.state==MR_WAIT_BOUNDARY) {
+        if (!IP570_SCHEDULE_REPLAY && g_mr.state==MR_WAIT_BOUNDARY) {
 #if THREE_BOARD_IP570_DRIVE
             int32_t pwm=pending_pwm;
             if (elapsed(CURRENT_RECORD.sample_tick)>MR_BOUNDARY_LATEST_US) {
@@ -713,6 +807,10 @@ void TIM3_IRQHandler(void)
                 __set_PRIMASK(key);
                 return;
             }
+#if IP570_LOCAL_EXPERIMENT
+            if (pwm==0) { motor_zero(); }
+            else
+#endif
             {
                 if (pwm<0) { GPIOB->BSRR=1U<<12; GPIOB->BRR=1U<<13; }
                 else { GPIOB->BRR=1U<<12; GPIOB->BSRR=1U<<13; }
@@ -728,6 +826,7 @@ void TIM3_IRQHandler(void)
     __set_PRIMASK(key);
 }
 #if THREE_BOARD_IP570_DRIVE
+#if !IP570_SCHEDULE_REPLAY
 static unsigned adc_score(const MrAdcWindow *window, unsigned kind)
 {
     if (kind==0U) { return window->spread; }
@@ -759,6 +858,8 @@ static void save_adc_window(void)
         if (score>adc_score(&peaks[weakest],kind)) { peaks[weakest]=*window; }
     }
 }
+
+#endif
 
 static void adc_dump_poll(void)
 {
@@ -836,7 +937,7 @@ static void timing_dump_poll(void)
             adc_line_len=(unsigned)snprintf(adc_line,sizeof(adc_line),
                 "MT START session_hi=%lu session_lo=%lu first_seq=%lu first_tick=%u last_seq=%lu last_tick=%u seen=%u start_seq=%lu start_tick=%u current_seq=%lu key_seq=%lu sample_tick=%u age_us=%u reject=%u matched=%u preview_start_us=%u"
 #if MR_STATIONARY_TAKEOVER
-                " still_start=1 retries=%u"
+                " motion_start=1 retries=%u init_v_q16=%ld init_w_q16=%ld"
 #endif
                 "\n",
                 (unsigned long)(timing.session>>32),(unsigned long)(uint32_t)timing.session,
@@ -847,7 +948,7 @@ static void timing_dump_poll(void)
                 (unsigned)timing.sample_age,(unsigned)timing.reject,matched,
                 matched?(unsigned)(uint16_t)(timing.start_tick-sent_tick):0U
 #if MR_STATIONARY_TAKEOVER
-                ,capture_retries
+                ,capture_retries,(long)takeover_velocity,(long)takeover_angular_velocity
 #endif
                 );
             adc_dump=4U;
@@ -868,12 +969,18 @@ static void timing_dump_poll(void)
     if (adc_dump==5U && adc_line_pos==adc_line_len) { adc_dump=0; }
 }
 #endif
+#if IP570_EXPERIMENT_B
+#include "experiment_b.inc"
+#endif
 static void dump_poll(void)
 {
     static const char hex[]="0123456789ABCDEF";
     uint8_t value;
     if (USART1->SR&(1U<<5)) {
         value=(uint8_t)USART1->DR;
+#if IP570_EXPERIMENT_B
+        b_command(value);
+#endif
 #if THREE_BOARD_IP570_DRIVE
         if (value=='A' && !adc_dump && !dump_active &&
             (g_mr.state==MR_FAULT || g_mr.state==MR_DONE)) {
@@ -892,6 +999,9 @@ static void dump_poll(void)
         }
 #endif
     }
+#if IP570_EXPERIMENT_B
+    if (!dump_active && !adc_dump && b_uart_poll()) { return; }
+#endif
 #if THREE_BOARD_IP570_DRIVE
     if (adc_dump) {
         if (USART1->SR&(1U<<7)) {
@@ -982,6 +1092,7 @@ static void prearm_poll(void)
 #elif MR_STATIONARY_TAKEOVER
     {
         int32_t min_pos=pos, max_pos=pos, min_angle=angle, max_angle=angle;
+        int64_t velocity=0, angular_velocity=0;
         still_samples[still_index][0]=pos;
         still_samples[still_index][1]=angle;
         still_index=(still_index+1U)%STILL_SAMPLES;
@@ -993,12 +1104,35 @@ static void prearm_poll(void)
             if (a<min_angle) { min_angle=a; }
             if (a>max_angle) { max_angle=a; }
         }
-        pre_still=(uint8_t)(still_count==STILL_SAMPLES &&
-            max_pos-min_pos<=STILL_POSITION_Q16 && max_angle-min_angle<=STILL_ANGLE_Q16 &&
-            min_angle>=-MR_DRIVE_CAPTURE_ANGLE_Q16 && max_angle<=MR_DRIVE_CAPTURE_ANGLE_Q16);
+        if (still_count>=TAKEOVER_MIN_SAMPLES) {
+            unsigned oldest=(still_index+STILL_SAMPLES-TAKEOVER_MIN_SAMPLES)%STILL_SAMPLES;
+            velocity=((int64_t)pos-still_samples[oldest][0])*25;
+            angular_velocity=((int64_t)angle-still_samples[oldest][1])*25;
+        }
+        if (velocity<INT32_MIN || velocity>INT32_MAX ||
+            angular_velocity<INT32_MIN || angular_velocity>INT32_MAX) {
+            stop(MR_RANGE_ERROR); return;
+        }
+        takeover_velocity=(int32_t)velocity;
+        takeover_angular_velocity=(int32_t)angular_velocity;
+        /* The accepted preview is one 20 ms period before the first round.
+         * Before motor enable, use a local kinematic extrapolation rather
+         * than assuming that hand-held motion has zero speed. */
+        takeover_position=pos+(int32_t)((velocity+(velocity<0?-25:25))/50);
+        takeover_angle=angle+(int32_t)((angular_velocity+(angular_velocity<0?-25:25))/50);
+        pre_still=(uint8_t)(still_count>=TAKEOVER_MIN_SAMPLES &&
+            (int64_t)max_pos-min_pos<=MR_TAKEOVER_POSITION_SPAN_Q16 &&
+            (int64_t)max_angle-min_angle<=MR_TAKEOVER_ANGLE_SPAN_Q16 &&
+            min_angle>=-MR_TAKEOVER_ANGLE_Q16 && max_angle<=MR_TAKEOVER_ANGLE_Q16 &&
+            velocity>=-MR_TAKEOVER_SPEED_Q16 && velocity<=MR_TAKEOVER_SPEED_Q16 &&
+            angular_velocity>=-MR_TAKEOVER_ANGULAR_SPEED_Q16 &&
+            angular_velocity<=MR_TAKEOVER_ANGULAR_SPEED_Q16 &&
+            takeover_angle>=-MR_TAKEOVER_ANGLE_Q16 && takeover_angle<=MR_TAKEOVER_ANGLE_Q16);
         for (i=0U;i<2U;++i) {
-            int64_t jy=(int64_t)j_gain[i][0]*pos+(int64_t)j_gain[i][1]*angle;
-            pre_state[i]=(int32_t)(-(jy+(jy<0?-32768:32768))/65536);
+            int64_t jy=(int64_t)j_gain[i][0]*takeover_position+(int64_t)j_gain[i][1]*takeover_angle;
+            int64_t z=(i?takeover_angular_velocity:takeover_velocity)-(jy+(jy<0?-32768:32768))/65536;
+            if (z<INT32_MIN || z>INT32_MAX) { stop(MR_RANGE_ERROR); return; }
+            pre_state[i]=(int32_t)z;
         }
     }
 #else
@@ -1043,13 +1177,18 @@ static void prearm_poll(void)
  * HELLO without its acknowledgment, so G restarts the existing handshake. */
 static int first_sample_still(int32_t pos, int32_t angle)
 {
-    int32_t dx=pos-pre_position, da=angle-pre_angle;
+    int64_t dx=(int64_t)pos-takeover_position, da=(int64_t)angle-takeover_angle;
+    int64_t velocity=((int64_t)pos-pre_position)*50;
+    int64_t angular_velocity=((int64_t)angle-pre_angle)*50;
     uint32_t key=__get_PRIMASK();
     __disable_irq();
     if (g_mr.state!=MR_ADC) { __set_PRIMASK(key); return 0; }
-    if (dx>=-STILL_POSITION_Q16 && dx<=STILL_POSITION_Q16 &&
-        da>=-STILL_ANGLE_Q16 && da<=STILL_ANGLE_Q16 &&
-        angle>=-MR_DRIVE_CAPTURE_ANGLE_Q16 && angle<=MR_DRIVE_CAPTURE_ANGLE_Q16) {
+    if (dx>=-MR_TAKEOVER_POSITION_ERROR_Q16 && dx<=MR_TAKEOVER_POSITION_ERROR_Q16 &&
+        da>=-MR_TAKEOVER_ANGLE_ERROR_Q16 && da<=MR_TAKEOVER_ANGLE_ERROR_Q16 &&
+        velocity>=-MR_TAKEOVER_SPEED_Q16 && velocity<=MR_TAKEOVER_SPEED_Q16 &&
+        angular_velocity>=-MR_TAKEOVER_ANGULAR_SPEED_Q16 &&
+        angular_velocity<=MR_TAKEOVER_ANGULAR_SPEED_Q16 &&
+        angle>=-MR_TAKEOVER_ANGLE_Q16 && angle<=MR_TAKEOVER_ANGLE_Q16) {
         capture_check=capture_retry=0;
         __set_PRIMASK(key);
         return 1;
@@ -1073,10 +1212,18 @@ static int first_sample_still(int32_t pos, int32_t angle)
 }
 #endif
 #endif
+#if IP570_EXPERIMENT_D
+#include "experiment_d.inc"
+#elif IP570_B_OPENLOOP
+#include "experiment_b_openloop.inc"
+#else
 void MrPoll(void)
 {
-    uint32_t key, sum, i, mean;
+    uint32_t key, sum, i;
+#if !IP570_SCHEDULE_REPLAY
+    uint32_t mean;
     int32_t delta;
+#endif
     int64_t u;
     uint64_t offered;
 #if THREE_BOARD_IP570_DRIVE
@@ -1145,7 +1292,7 @@ void MrPoll(void)
 #endif
                     g_mr.session=offered; g_mr.count=g_mr.fault=g_mr.frame_errors=0;
 #if MR_LONG_RUN
-                    g_mr.profile=MR_PROFILE; g_mr.run_steps=MR_MAX_STEPS;
+                    g_mr.profile=MR_WIRE_PROFILE; g_mr.run_steps=MR_MAX_STEPS;
                     g_mr.ticks=g_mr.ready_edges=0;
                     g_mr.max_ack_us=g_mr.max_boundary_us=g_mr.max_interval_us=g_mr.overwritten_rows=0;
                     g_mr.min_interval_us=UINT32_MAX; g_mr.active_step=UINT32_MAX;
@@ -1156,7 +1303,7 @@ void MrPoll(void)
 #endif
                     step=0; spi_done=0; boundary_done=0;
 #if THREE_BOARD_IP570_VENDOR_MATCH == 6
-                    motion_ff_mv=0;
+                    MrMotionFfReset(&motion_ff); motion_ff_mv=0;
 #endif
 #if MR_LOW_SPEED_COMP
                     memset(&low_speed,0,sizeof(low_speed));
@@ -1202,6 +1349,13 @@ void MrPoll(void)
         }
 #endif
     } else if (g_mr.state==MR_ADC && adc_done) {
+#if IP570_SCHEDULE_REPLAY
+        int32_t position, angle;
+        Ip570FixtureMeasurement(step,&position,&angle);
+        CURRENT_RECORD.y_position=position;
+        CURRENT_RECORD.y_angle=angle;
+        publish(MR_ADC,MR_SEND_Y);
+#else
         if (elapsed(CURRENT_RECORD.sample_tick)>=500U) { adc_fail(12U); }
         else {
 #if THREE_BOARD_IP570_DRIVE
@@ -1218,6 +1372,10 @@ void MrPoll(void)
                 CURRENT_RECORD.adc=(uint16_t)mean;
                 CURRENT_RECORD.y_position=scale_measurement(-position_counts,MR_POSITION_Q16_NUMERATOR);
 #if THREE_BOARD_IP570_DRIVE
+                /* End the release test at the configured work-zone boundary. */
+                if (CURRENT_RECORD.y_position>13107 || CURRENT_RECORD.y_position< -13107) {
+                    stop(MR_TRAVEL_ERROR); return;
+                }
 #if MR_STATIONARY_TAKEOVER
                 if (capture_check && !first_sample_still(CURRENT_RECORD.y_position,CURRENT_RECORD.y_angle)) { return; }
 #endif
@@ -1240,6 +1398,7 @@ void MrPoll(void)
                 publish(MR_ADC,MR_SEND_Y);
             }
         }
+#endif
     } else if (g_mr.state==MR_SEND_Y && !spi_active &&
                (!have_cs || elapsed(last_cs)>=100U)) {
         (void)begin_spi(MR_MEAS,MR_SEND_Y,MR_WAIT_RESULT);
@@ -1267,9 +1426,8 @@ void MrPoll(void)
                 CURRENT_RECORD.result_done=last_cs;
 #if THREE_BOARD_IP570_VENDOR_MATCH == 6
                 {
-                    int32_t travel = step >= 3U ? CURRENT_RECORD.y_position -
-                        g_mr.records[(step-3U)%MR_RECORD_STEPS].y_position : 0;
-                    motion_ff_mv=MrMotionFeedforwardMv(travel,u,motion_ff_mv);
+                    motion_ff_mv=MrMotionFeedforwardUpdate(&motion_ff,-position_counts,
+                                                          step,u,CURRENT_RECORD.supply_mv);
                     u+=(int64_t)motion_ff_mv*INT64_C(4294967296)/1000;
                 }
 #endif
@@ -1280,10 +1438,13 @@ void MrPoll(void)
 #if THREE_BOARD_IP570_DRIVE
                 timing.read_valid=1;
 #endif
+#if IP570_EXPERIMENT_B
+                u=b_plan(u,CURRENT_RECORD.y_position,CURRENT_RECORD.y_angle);
+#endif
                 key=__get_PRIMASK(); __disable_irq();
                 if (g_mr.state==MR_READ_RESULT) {
 #if THREE_BOARD_IP570_DRIVE
-                    pending_pwm=MrDrivePwm(u,CURRENT_RECORD.supply_mv);
+                    if (!IP570_SCHEDULE_REPLAY) { pending_pwm=MrDrivePwm(u,CURRENT_RECORD.supply_mv); }
                     if (elapsed(CURRENT_RECORD.sample_tick)>=MR_COMMAND_DEADLINE_US) {
                         stop(MR_COMMAND_TIMEOUT);
                     } else {
@@ -1321,6 +1482,9 @@ void MrPoll(void)
                 if (ack>g_mr.max_ack_us) { g_mr.max_ack_us=ack; }
                 if (boundary>g_mr.max_boundary_us) { g_mr.max_boundary_us=boundary; }
 #endif
+#if IP570_EXPERIMENT_B
+                b_applied(&CURRENT_RECORD);
+#endif
                 TIM2->DIER &= ~2U;
                 ++step; g_mr.count=step;
                 g_mr.state=(step==MR_MAX_STEPS)?MR_DONE:MR_IDLE;
@@ -1332,7 +1496,8 @@ void MrPoll(void)
             }
             __set_PRIMASK(key);
         } else if (!spi_active && elapsed(last_cs)>=100U) {
-            (void)begin_spi(THREE_BOARD_IP570_DRIVE?MR_APPLIED:MR_VIRTUAL_APPLIED,MR_SEND_ACK,MR_SEND_ACK);
+            (void)begin_spi(THREE_BOARD_IP570_DRIVE && !IP570_SCHEDULE_REPLAY?MR_APPLIED:MR_VIRTUAL_APPLIED,MR_SEND_ACK,MR_SEND_ACK);
         }
     }
 }
+#endif /* IP570_LOCAL_EXPERIMENT */

@@ -96,9 +96,32 @@ static uint16_t sample_tick;
 
 volatile MotorTestDiagnostics g_motor_test;
 enum { WAIT_HELLO, WAIT_FIRST, WAIT_OUTPUT, WAIT_READ, WAIT_ACK,
-       WAIT_NEXT, TERMINAL, DONE, FAILED };
+       WAIT_NEXT, TERMINAL, DONE, FAILED, WAIT_PREPARATION
+};
 static unsigned hello_seen, start_requested, committed, row, m_confirmed, ready_reported;
 static uint32_t phase_started, last_hello, retry_at, start_at;
+#if GW_E3_DISTURBANCE
+#if !(THREE_BOARD_IP570_DRIVE && GW_STATE3_DISPLAY_TRACE && THREE_BOARD_IP570_VENDOR_MATCH == 8) || \
+    IP570_EXPERIMENT_C || IP570_SCHEDULE_REPLAY || !GW_LIVE_REFILL_TRACE
+#error The E3 disturbance requires the Live52 drive-correction baseline
+#endif
+static unsigned disturbance_state;
+
+unsigned MotorTest_DisturbanceState(void)
+{
+    return disturbance_state;
+}
+
+void MotorTest_DisturbanceArm(void)
+{
+    if (disturbance_state==0U && MotorTest_KeyReady() && !start_requested && !committed) {
+        disturbance_state=1U;
+    }
+}
+#endif
+#if IP570_SCHEDULE_REPLAY
+static int32_t held_measurement[SC_INPUT];
+#endif
 static uint64_t m_boot, generation;
 static unsigned retry_needed;
 static unsigned m_key_ready;
@@ -122,6 +145,9 @@ static void save_failed_timing(unsigned reason)
 #endif
 static int restart(uint32_t now);
 static uint8_t response[64];
+#if IP570_EXPERIMENT_C
+#include "experiment_c.inc"
+#endif
 
 #if GW_POSITION_INTEGRAL
 /* K_i = 13 V/(m*s), at 20 ms. Position is Q16; voltage state is Q32. */
@@ -154,7 +180,7 @@ static void update_position_integral(int32_t pwm)
 }
 #endif
 
-static int public_profile(uint32_t profile) { return profile==MR_PROFILE; }
+static int public_profile(uint32_t profile) { return profile==MR_WIRE_PROFILE; }
 int MotorTest_KeyReady(void)
 {
     return g_motor_test.ready && ready_reported && (!THREE_BOARD_IP570_DRIVE || m_key_ready);
@@ -163,6 +189,9 @@ int MotorTest_KeyReady(void)
 static int fail(unsigned reason)
 {
     if (g_motor_test.phase!=FAILED) {
+#if IP570_EXPERIMENT_C
+        c_fault(reason);
+#endif
 #if THREE_BOARD_IP570_DRIVE
         save_failed_timing(reason);
 #endif
@@ -234,7 +263,11 @@ static int receive(const uint8_t f[64],uint32_t now)
 #endif
         }
         if (!start_requested) {
-            make_reply(THREE_BOARD_IP570_DRIVE && g_motor_test.ready?MR_ARMED:MR_PREPARED);
+            make_reply(THREE_BOARD_IP570_DRIVE && g_motor_test.ready
+#if IP570_EXPERIMENT_C
+                && c_can_start(now)
+#endif
+                ?MR_ARMED:MR_PREPARED);
             MrPut32(response+60,MrCrc(response,60));
             if (GmReply(response,0)!=0) { return 0; }
         }
@@ -252,6 +285,10 @@ static int receive(const uint8_t f[64],uint32_t now)
             preview_state[i]=(int32_t)MrGet32(f+32U+4U*i);
             g_motor_test.preview_state[i]=preview_state[i];
         }
+#if IP570_SCHEDULE_REPLAY
+        if (preview_state[0]!=IP570_FIXTURE_Z1 || preview_state[1]!=IP570_FIXTURE_Z2 ||
+            preview_state[2] || preview_state[3] || MrGet32(f+48) || MrGet32(f+56)) { return fail(404U); }
+#endif
         ++g_motor_test.previews;
         g_motor_test.preview_position=(int32_t)MrGet32(f+48);
         g_motor_test.preview_angle=(int32_t)MrGet32(f+56);
@@ -274,6 +311,11 @@ static int receive(const uint8_t f[64],uint32_t now)
         (g_motor_test.phase==WAIT_FIRST || g_motor_test.phase==WAIT_NEXT)) {
         y[0]=(int32_t)MrGet32(f+32); y[1]=(int32_t)MrGet32(f+36);
         unsigned slot=row%MR_RECORD_STEPS;
+#if IP570_SCHEDULE_REPLAY
+        int32_t position, angle;
+        Ip570FixtureMeasurement(row,&position,&angle);
+        if (y[0]!=position || y[1]!=angle) { return fail(405U); }
+#endif
 #if GW_DEADZONE_TRIM
         /* The supplement only needs the public measurement and the request,
          * so it stays valid without the full three-state trace build. */
@@ -285,7 +327,14 @@ static int receive(const uint8_t f[64],uint32_t now)
 #if GW_POSITION_INTEGRAL
         integral_position_q16=y[0]; integral_angle_q16=y[1];
 #endif
+#if GW_E3_DISTURBANCE
+        g_motor_test.trace[slot].disturbance_result=E3_DIST_OFF;
+#endif
         g_motor_test.submitted_ms[slot]=now;
+#if IP570_SCHEDULE_TELEMETRY
+        memset((void *)&g_motor_test.trace[slot],0,sizeof(g_motor_test.trace[slot]));
+        g_motor_test.trace[slot].g_measurement=Timebase_Microseconds();
+#endif
 #if THREE_BOARD_IP570_DRIVE
         if (MrGet32(f+40)>UINT16_MAX) { return fail(405U); }
         sample_tick=(uint16_t)MrGet32(f+40);
@@ -307,7 +356,19 @@ static int receive(const uint8_t f[64],uint32_t now)
 #if !THREE_BOARD_IP570_SHADOW
                 y[0]!=three_y[slot][0] || y[1]!=three_y[slot][1] ||
 #endif
-                Gateway_State()!=GW_FLOW_READY) { return fail(405U); }
+                (Gateway_State()!=GW_FLOW_READY &&
+                 !(IP570_SCHEDULE_REPLAY && committed && Gateway_State()==GW_FLOW_MAINTENANCE))) {
+                return fail(405U);
+            }
+#if IP570_SCHEDULE_REPLAY
+            if (Gateway_State()==GW_FLOW_MAINTENANCE) {
+                /* One validated input can arrive while the previous round's
+                 * correction or material credit is still in flight. */
+                memcpy(held_measurement,y,sizeof(held_measurement));
+                g_motor_test.phase=WAIT_PREPARATION;
+                return 0;
+            }
+#endif
             if (!committed) { GatewayLinks_CommitStartup(); }
             if (Gateway_SubmitMeasurement(three_first+row,y,now,now)!=0) { return fail(406U); }
             g_motor_test.phase=WAIT_OUTPUT;
@@ -322,9 +383,14 @@ static int receive(const uint8_t f[64],uint32_t now)
         committed=1;
     } else if (type==MR_READ && g_motor_test.phase==WAIT_READ) {
         g_motor_test.phase=WAIT_ACK;
-    } else if (type==(THREE_BOARD_IP570_DRIVE?MR_APPLIED:MR_VIRTUAL_APPLIED) && g_motor_test.phase==WAIT_ACK) {
+    } else if (type==(THREE_BOARD_IP570_DRIVE && !IP570_SCHEDULE_REPLAY?MR_APPLIED:MR_VIRTUAL_APPLIED) && g_motor_test.phase==WAIT_ACK) {
         unsigned slot=row%MR_RECORD_STEPS;
-#if GW_POSITION_INTEGRAL || GW_DEADZONE_TRIM
+#if IP570_EXPERIMENT_C
+        int64_t sent=c_run.sent_q32;
+#elif GW_E3_DISTURBANCE
+        int64_t sent=g_motor_test.u[slot];
+        if (g_motor_test.trace[slot].disturbance_result==E3_DIST_INJECTED) { sent-=E3_DIST_MAG_Q32; }
+#elif GW_POSITION_INTEGRAL || GW_DEADZONE_TRIM
         int64_t sent=sent_voltage_q32;
 #else
         int64_t sent=g_motor_test.u[slot];
@@ -334,10 +400,10 @@ static int receive(const uint8_t f[64],uint32_t now)
         {
             int32_t pwm=(int32_t)MrGet32(f+44);
             uint32_t supply=MrGet32(f+48);
-#if !GW_STATE3_DISPLAY_TRACE || THREE_BOARD_IP570_VENDOR_MATCH < 3
+#if !GW_STATE3_DISPLAY_TRACE || (THREE_BOARD_IP570_VENDOR_MATCH < 3 || THREE_BOARD_IP570_VENDOR_MATCH == 8)
             int64_t applied_q32;
 #endif
-#if THREE_BOARD_IP570_VENDOR_MATCH < 3
+#if (THREE_BOARD_IP570_VENDOR_MATCH < 3 || THREE_BOARD_IP570_VENDOR_MATCH == 8)
             int64_t difference_q32;
             int32_t delta_q16, applied_q16, r_delta_q16;
 #endif
@@ -356,16 +422,18 @@ static int receive(const uint8_t f[64],uint32_t now)
 #if MR_LOW_SPEED_COMP
             sent+=(int64_t)low_speed_trim_q14*MR_TRIM_Q32_SCALE;
 #endif
-#if defined(MR_MOTION_FF_LIMIT_MV)
+#if IP570_SCHEDULE_REPLAY
+            if (pwm!=IP570_FIXTURE_PWM(row) || supply!=IP570_FIXTURE_SUPPLY_MV) { return fail(408U); }
+#elif defined(MR_MOTION_FF_LIMIT_MV)
             if (pwm < MrDrivePwm(sent-MR_MOTION_FF_LIMIT_Q32,supply) ||
                 pwm > MrDrivePwm(sent+MR_MOTION_FF_LIMIT_Q32,supply)) { return fail(408U); }
 #else
             if (pwm!=MrDrivePwm(sent,supply)) { return fail(408U); }
 #endif
-#if !GW_STATE3_DISPLAY_TRACE || THREE_BOARD_IP570_VENDOR_MATCH < 3
+#if !GW_STATE3_DISPLAY_TRACE || (THREE_BOARD_IP570_VENDOR_MATCH < 3 || THREE_BOARD_IP570_VENDOR_MATCH == 8)
             applied_q32=(int64_t)pwm*supply*INT64_C(4294967296)/7200000;
 #endif
-#if THREE_BOARD_IP570_VENDOR_MATCH >= 3
+#if THREE_BOARD_IP570_VENDOR_MATCH >= 3 && THREE_BOARD_IP570_VENDOR_MATCH != 8
             /* Complete the same maintenance exchange with a zero state delta. */
             if (Gateway_ConfirmDriveApplied(three_first+row,GatewayLinks_BootEpoch(),0,0,now)!=0) {
                 return fail(409U);
@@ -386,6 +454,25 @@ static int receive(const uint8_t f[64],uint32_t now)
 #endif
 #if GW_POSITION_INTEGRAL
             update_position_integral(pwm);
+#endif
+#if IP570_SCHEDULE_TELEMETRY
+            g_motor_test.trace[slot].m_sample=sample_tick;
+            g_motor_test.trace[slot].m_command=(uint16_t)result;
+            g_motor_test.trace[slot].m_boundary=(uint16_t)boundary;
+            g_motor_test.trace[slot].g_ack=(uint16_t)g_motor_timing.ack_tick;
+            g_motor_test.trace[slot].pwm=(int16_t)pwm;
+            g_motor_test.trace[slot].supply_mv=(uint16_t)supply;
+#elif GW_IP570_MODEL_TRACE
+            g_motor_test.trace[slot].apply_age_us=(uint16_t)apply_age;
+#endif
+#if IP570_EXPERIMENT_C
+            c_accept(pwm,(uint16_t)supply,sample_tick,(uint16_t)boundary,now);
+#endif
+#if GW_E3_DISTURBANCE
+            g_motor_test.trace[slot].disturbance_sample=sample_tick;
+            g_motor_test.trace[slot].disturbance_boundary=(uint16_t)boundary;
+            g_motor_test.trace[slot].disturbance_supply=(uint16_t)supply;
+            g_motor_test.trace[slot].disturbance_pwm=(int16_t)pwm;
 #endif
             Records_TraceDriveActuator(pwm,supply);
             Records_TraceDriveTiming(sample_tick,(uint16_t)result,(uint16_t)boundary);
@@ -443,6 +530,9 @@ static int receive(const uint8_t f[64],uint32_t now)
 }
 static int restart(uint32_t now)
 {
+#if IP570_EXPERIMENT_C
+    c_restart();
+#endif
 #if THREE_BOARD_IP570_DRIVE
     if (g_motor_test.phase!=DONE) { save_failed_timing(g_motor_test.error); }
     memset(&g_motor_timing,0,sizeof(g_motor_timing));
@@ -473,6 +563,9 @@ static int restart(uint32_t now)
     g_motor_test.phase=WAIT_HELLO; g_motor_test.ready=0;
     ++g_motor_test.restarts;
     hello_seen=start_requested=committed=row=m_confirmed=ready_reported=0;
+#if GW_E3_DISTURBANCE
+    disturbance_state=0U;
+#endif
     m_key_ready=0;
     preview_sequence=initial_sequence=0;
     g_motor_test.previews=g_motor_test.initial_preview=g_motor_test.initial_sync_ms=0;
@@ -484,6 +577,12 @@ static int restart(uint32_t now)
 }
 int MotorTest_Start(uint32_t now)
 {
+#if GW_E3_DISTURBANCE
+    if (disturbance_state!=1U) { return -1; }
+#endif
+#if IP570_EXPERIMENT_C
+    if (!c_can_start(now)) { return -1; }
+#endif
     if (!g_motor_test.ready || (THREE_BOARD_IP570_DRIVE && !ready_reported) || start_requested || committed || Records_ExportBusy() ||
         now-last_hello>=400U || Gateway_State()!=GW_FLOW_READY ||
         GatewayLinks_StartupLost()) { return -1; }
@@ -514,6 +613,9 @@ int MotorTest_Start(uint32_t now)
     }
 #endif
     if (ThreeBoardTest_Start(now)!=0) { return -1; }
+#if IP570_EXPERIMENT_C
+    c_begin(now);
+#endif
     start_requested=1; start_at=now; g_motor_test.ready=0;
     return 0;
 }
@@ -524,6 +626,11 @@ int MotorTest_Poll(uint32_t now)
     int64_t u;
     int status,work=0;
     if (Records_ExportBusy()) { return 0; }
+#if IP570_EXPERIMENT_C
+    if (c_run.mode && !c_run.active && !c_can_start(now)) {
+        return restart(now)==0?1:-1;
+    }
+#endif
     if (MR_LONG_RUN && committed && g_motor_test.phase==FAILED) { return 0; }
     if (g_gm.error || retry_needed) {
 #if THREE_BOARD_IP570_DRIVE
@@ -555,7 +662,9 @@ int MotorTest_Poll(uint32_t now)
     /* These coarse G watchdogs include one tick of margin. M enforces the
      * actual deadlines on its own sample clock and reports its timestamps. */
     if (now-phase_started>=MR_COMMAND_DEADLINE_US/1000U+1U) {
-        if (g_motor_test.phase==WAIT_OUTPUT) { return fail(421U); }
+        if (g_motor_test.phase==WAIT_OUTPUT || g_motor_test.phase==WAIT_PREPARATION) {
+            return fail(421U);
+        }
         if (g_motor_test.phase==WAIT_READ) { return fail(427U); }
     }
     if (g_motor_test.phase==WAIT_ACK && now-phase_started>=MR_ACK_DEADLINE_US/1000U+1U) {
@@ -567,6 +676,10 @@ int MotorTest_Poll(uint32_t now)
         if (receive(f,now)!=0) { return -1; }
     }
     if (status<0) { return 0; }
+#if IP570_EXPERIMENT_C
+    /* A local M stop between rounds can leave no pending result deadline. */
+    if (c_reply_timed_out(now)) { return fail(430U); }
+#endif
     if (g_motor_test.phase==FAILED || g_motor_test.phase==DONE) { return 0; }
     if (!committed && hello_seen && now-last_hello>=400U) {
 #if THREE_BOARD_IP570_DRIVE
@@ -626,6 +739,21 @@ int MotorTest_Poll(uint32_t now)
             low_speed_trim_q14=MrLowSpeedTrim(&low_speed,g_motor_test.y[row%MR_RECORD_STEPS][0],
                                               g_motor_test.y[row%MR_RECORD_STEPS][1],u);
 #endif
+#if IP570_EXPERIMENT_C
+            command=c_command(command,now);
+#endif
+#if GW_E3_DISTURBANCE
+            if (row+1U==E3_DIST_FIRST || row+1U==E3_DIST_FIRST+1U) {
+                unsigned slot=row%MR_RECORD_STEPS;
+                unsigned previous=(row+MR_RECORD_STEPS-1U)%MR_RECORD_STEPS;
+                uint8_t result=E3DisturbanceDecision(
+                    row+1U,g_motor_test.y,slot,command,
+                    g_motor_test.trace[previous].disturbance_result);
+                g_motor_test.trace[slot].disturbance_result=result;
+                disturbance_state=2U;
+                if (result==E3_DIST_INJECTED) { command-=E3_DIST_MAG_Q32; }
+            }
+#endif
             make_reply(MR_RESULT); MrPut64(response+32,(uint64_t)command);
             MrPut32(response+60,MrCrc(response,60));
             if (GmReply(response,1)!=0) { return fail(420U); }
@@ -642,6 +770,9 @@ int MotorTest_Poll(uint32_t now)
             Records_TraceDriveTrim(low_speed_trim_q14);
 #endif
             g_motor_test.published_ms[row%MR_RECORD_STEPS]=g_gateway_ms;
+#if IP570_SCHEDULE_TELEMETRY
+            g_motor_test.trace[row%MR_RECORD_STEPS].g_publish=Timebase_Microseconds();
+#endif
 #if THREE_BOARD_IP570_DRIVE && !THREE_BOARD_IP570_STATE3
             {
                 int32_t velocity[2];
@@ -658,7 +789,8 @@ int MotorTest_Poll(uint32_t now)
             work=1;
         }
     }
-    if (row<MR_MAX_STEPS && g_motor_test.phase==WAIT_NEXT &&
+    if (row<MR_MAX_STEPS &&
+        (g_motor_test.phase==WAIT_NEXT || g_motor_test.phase==WAIT_PREPARATION) &&
         (g_motor_test.profile==MR_SENSOR_PROFILE || Gateway_State()==GW_FLOW_READY) &&
         g_motor_test.ready_ms[(row-1U)%MR_RECORD_STEPS]==0) {
         g_motor_test.ready_ms[(row-1U)%MR_RECORD_STEPS]=now;
@@ -666,11 +798,24 @@ int MotorTest_Poll(uint32_t now)
         g_motor_timing.ready_ms=now;
         g_motor_timing.ready_tick=Timebase_Microseconds();
         g_motor_timing.flags|=MOTOR_TIMING_READY;
+#if IP570_SCHEDULE_TELEMETRY
+        g_motor_test.trace[(row-1U)%MR_RECORD_STEPS].g_ready=(uint16_t)g_motor_timing.ready_tick;
+        g_motor_test.trace[(row-1U)%MR_RECORD_STEPS].stock=(uint16_t)g_gateway_business_records.min_stock;
+#endif
 #endif
     }
 #if !THREE_BOARD_IP570_DRIVE
     if ((g_motor_test.phase==WAIT_OUTPUT || g_motor_test.phase==WAIT_READ ||
          g_motor_test.phase==WAIT_ACK) && now-phase_started>=12U) { return fail(421U); }
+#endif
+#if IP570_SCHEDULE_REPLAY
+    if (g_motor_test.phase==WAIT_PREPARATION && Gateway_State()==GW_FLOW_READY) {
+        if (Gateway_SubmitMeasurement(three_first+row,held_measurement,phase_started,now)!=0) {
+            return fail(406U);
+        }
+        g_motor_test.phase=WAIT_OUTPUT;
+        work=1;
+    }
 #endif
     if (g_motor_test.phase==WAIT_NEXT && now-phase_started>=40U) { return fail(422U); }
     if (g_motor_test.phase==WAIT_FIRST && now-phase_started>=2000U) {

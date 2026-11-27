@@ -3,6 +3,7 @@
 #define GATEWAY_APP_H
 #include "session.h"
 #include "gateway_link.h"
+#include "gateway_config.h"
 enum GatewayFlow { GW_FLOW_OFF, GW_FLOW_BIND, GW_FLOW_PRELOAD, GW_FLOW_READY,
                    GW_FLOW_ROUND, GW_FLOW_APPLY, GW_FLOW_MAINTENANCE,
                    GW_FLOW_DONE, GW_FLOW_STOPPED, GW_FLOW_FAULT };
@@ -27,6 +28,13 @@ typedef struct {
     int64_t output_q32;
 } GatewayCommand;
 extern volatile GatewayCommand g_gateway_command;
+#if GW_LIVE_REFILL_TRACE
+typedef struct {
+    uint32_t count, min_us, max_us, sum_us, invalid;
+    uint32_t empty_before_next, min_stock_before_next;
+} GatewayRefillTiming;
+extern GatewayRefillTiming g_gateway_refill_timing;
+#endif
 void Gateway_Init(void);
 /* Returns 1 while work can be advanced without waiting for another IRQ. */
 int Gateway_Poll(void);

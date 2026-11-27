@@ -85,6 +85,11 @@ int64_t DzTrimUpdate(DzTrimState *state, int32_t position, int32_t angle, int64_
                 state->attempt_position = (int32_t)ae;
                 ++state->bursts;
                 trim = (int64_t)direction * lift;
+                if (!state->active) {
+                    /* A one-sample burst is complete on its trigger sample. */
+                    state->cooldown = DZ_TRIM_COOLDOWN;
+                    ++state->attempts;
+                }
             }
         } else {
             state->dwell = 0U;

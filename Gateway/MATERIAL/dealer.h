@@ -5,7 +5,7 @@
 #include "wire_identity.h"
 #include <stddef.h>
 
-/* Supply stream 4's 64B block for the reserved step, or fail. Never reuse a step. */
+/* Supply stream 4's SC_TRUNC_MASK_BYTES bytes for the reserved step, or fail. Never reuse a step. */
 typedef int (*DealerRandom)(void *context, uint8_t *out, size_t length);
 typedef struct { const uint8_t *key, *digest; } DealerSeed;
 

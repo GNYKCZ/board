@@ -15,10 +15,11 @@ int client_dealer_begin(ClientDealer *job,const DealerSeed seeds[2],uint64_t ste
 }
 static int masks(ClientDealer *job)
 {
-    uint8_t raw[64],be[FIELD_BYTES]; FieldElement value,half; unsigned i,j;
+    uint8_t raw[SC_TRUNC_MASK_BYTES],be[FIELD_BYTES]; FieldElement value,half; unsigned i,j;
     if (job->random(job->random_context,raw,sizeof(raw))!=0) { return fail(job); }
     for (i=0U;i<2U*SC_STATE;++i) {
-        unsigned length=(i&1U)?2U:14U,offset=(i/2U)*16U+((i&1U)?14U:0U);
+        unsigned length=(i&1U)?SC_TRUNC_RP_BYTES:SC_TRUNC_R_BYTES;
+        unsigned offset=(i/2U)*SC_TRUNC_MASK_STRIDE+((i&1U)?SC_TRUNC_R_BYTES:0U);
         memset(be,0,sizeof(be));
         for (j=0U;j<length;++j) { be[FIELD_BYTES-1U-j]=raw[offset+j]; }
         be[FIELD_BYTES-length]&=(uint8_t)((i&1U)?0xffU:0x1fU);

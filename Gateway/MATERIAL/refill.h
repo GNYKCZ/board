@@ -3,7 +3,13 @@
 #include "material_types.h"
 #include "wire.h"
 
-#define REFILL_SLOTS 4U
+#define REFILL_SLOTS 4U /* Peer window and status frame width. */
+#ifndef GW_REFILL_CACHE_SLOTS
+#define GW_REFILL_CACHE_SLOTS REFILL_SLOTS
+#endif
+#if GW_REFILL_CACHE_SLOTS < 1U || GW_REFILL_CACHE_SLOTS > REFILL_SLOTS
+#error Invalid gateway refill cache capacity
+#endif
 #define REFILL_BYTES (SC_CORRECTION_WORDS * FIELD_BYTES)
 #define REFILL_CHUNK WIRE_P2_COMPACT_CHUNK_BYTES
 typedef struct {
@@ -12,7 +18,7 @@ typedef struct {
     uint8_t state; /* 0 free, 1 generated, 2 sent awaiting credit confirmation */
 } RefillSlot;
 typedef struct {
-    RefillSlot slots[REFILL_SLOTS];
+    RefillSlot slots[GW_REFILL_CACHE_SLOTS];
     uint64_t base, end, next_generate, next_send, query;
     unsigned stock, provisional, fragment, awaiting_credit;
 } MaterialRefill;

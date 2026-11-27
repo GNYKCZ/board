@@ -6,6 +6,12 @@
 #define P2_CLIENT_MAX_WRITE_BYTES 100U
 #define P2_CLIENT_COMPACT_MAX_WRITE_BYTES WIRE_P2_COMPACT_MAX_BYTES
 #define P2_CLIENT_STATUS_BYTES 41U
+#ifndef P2_MATERIAL_SLOTS
+#define P2_MATERIAL_SLOTS MATERIAL_SLOTS
+#endif
+#if P2_MATERIAL_SLOTS < 1U || P2_MATERIAL_SLOTS > MATERIAL_SLOTS
+#error Invalid P2 material capacity
+#endif
 
 typedef struct {
     FieldElement correction[RUNTIME_CORRECTION_WORDS];
@@ -15,7 +21,7 @@ typedef struct {
 
 typedef struct {
     RoundRuntime *runtime;
-    P2ClientSlot slots[MATERIAL_SLOTS];
+    P2ClientSlot slots[P2_MATERIAL_SLOTS];
     uint8_t binding[WIRE_DIGEST_BYTES];
     uint8_t key[32];
     FieldElement cached_measurement[SC_INPUT];
@@ -23,6 +29,9 @@ typedef struct {
     uint64_t base;
     uint64_t cached_step;
     uint64_t last_query;
+#if IP570_SCHEDULE_REPLAY
+    uint64_t material_accepted_step;
+#endif
     uint8_t status[P2_CLIENT_STATUS_BYTES];
     uint8_t busy[WIRE_P2_RESULT_BYTES];
     uint8_t result[WIRE_P2_RESULT_BYTES];

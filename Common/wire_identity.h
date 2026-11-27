@@ -1,6 +1,7 @@
 #ifndef SECURE_CONTROL_WIRE_IDENTITY_H
 #define SECURE_CONTROL_WIRE_IDENTITY_H
 #include "field.h"
+#include "truncation_profile.h"
 
 #define WIRE_ROUND_ID_BYTES 39U /* round- + 32 hex digits + NUL */
 #define WIRE_DIGEST_BYTES 32U

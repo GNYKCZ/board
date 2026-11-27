@@ -160,7 +160,7 @@ int wire_context_digest_role(uint8_t out[32], const char *run, const char *sessi
     init(&sha);
     text_bytes(&sha,"secure-control.seeded-material.v1");
     put(&sha,0);
-    text_bytes(&sha,"[\"sc-p25519-chacha20-v1\",");
+    text_bytes(&sha,"[\"" SC_TRUNC_PROFILE "\",");
     json_string(&sha,run);
     put(&sha,',');
     json_string(&sha,session);
@@ -169,7 +169,12 @@ int wire_context_digest_role(uint8_t out[32], const char *run, const char *sessi
     put(&sha,',');
     put(&sha,(uint8_t)('0'+party));
     text_bytes(&sha,",\"57896044618658097711785492504343953926634992332820282019728792003956564819949\",[4,2,1],"
-                    "[16,16,16,16,16,16,32,16,32,32],64]");
+                    "[16,16,16,16,16,16,32,16,32,32],");
+    decimal(&sha,SC_TRUNC_LAMBDA); text_bytes(&sha,",[");
+    decimal(&sha,SC_TRUNC_KAPPA); put(&sha,',');
+    decimal(&sha,SC_TRUNC_R_BITS); put(&sha,',');
+    decimal(&sha,SC_TRUNC_ELL); put(&sha,',');
+    decimal(&sha,SC_TRUNC_MASK_BYTES); text_bytes(&sha,"]]");
     finish(&sha,out);
     return 0;
 }

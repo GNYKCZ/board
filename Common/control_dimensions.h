@@ -81,6 +81,9 @@
 #else
 #define SC_STATE 4U
 #endif
+#define SC_DRIVE_NO_CORRECTION (THREE_BOARD_IP570_STATE3 && \
+    THREE_BOARD_IP570_VENDOR_MATCH >= 6 && THREE_BOARD_IP570_VENDOR_MATCH <= 7)
+#include "ip570_schedule.h"
 #define SC_ROWS (SC_STATE + 1U)
 #define SC_INPUT 2U
 #define SC_INNER (SC_STATE + SC_INPUT)

@@ -80,7 +80,7 @@ void ThreeBoardTest_EstimatedVelocity(const int32_t y[2], int32_t velocity[2])
 static int reference_output(unsigned index, const int32_t y[2], int64_t *expected)
 {
     WireSeedStream stream;
-    uint8_t masks[64];
+    uint8_t masks[SC_TRUNC_MASK_BYTES];
     int32_t next[SC_STATE];
     unsigned row, col;
 #if THREE_BOARD_IP570_DRIVE
@@ -99,8 +99,8 @@ int32_t coefficient=three_matrix[row][col];
         }
         if (row == SC_STATE) { *expected = value; }
         else {
-            int32_t noise = (int32_t)((unsigned)masks[16U * row + 14U] |
-                                      ((unsigned)masks[16U * row + 15U] << 8)) - 32768;
+            int32_t noise = (int32_t)((unsigned)masks[SC_TRUNC_MASK_STRIDE * row + SC_TRUNC_R_BYTES] |
+                                      ((unsigned)masks[SC_TRUNC_MASK_STRIDE * row + SC_TRUNC_R_BYTES + 1U] << 8)) - 32768;
             int64_t rounded = value + noise + 32768;
             int64_t scaled = rounded / 65536;
             if (rounded < 0 && rounded % 65536 != 0) { --scaled; }
@@ -131,10 +131,10 @@ static uint16_t third_mask[THIRD_MASK_WINDOW];
 int ThreeBoardTest_DriveThirdCorrection(unsigned index, int64_t requested_q32,
                                        int32_t delta_q16, int32_t applied_q16, int32_t *r_delta_q16)
 {
-    unsigned generated=random_offset/64U;
+    unsigned generated=random_offset/SC_TRUNC_MASK_BYTES;
     int64_t rounded, pending, correction;
     if (index>=generated || generated-index>THIRD_MASK_WINDOW) { return -1; }
-    /* Rows 2 and 3 are identical. The dealer mask's low 16 bits give the
+    /* Rows 2 and 3 are identical. The dealer r-prime mask give the
      * same rounding offset used when the two peers truncate row 2. */
     rounded=requested_q32+third_mask[index%THIRD_MASK_WINDOW];
     pending=rounded/65536;
@@ -214,15 +214,15 @@ static int public_random(void *context, uint8_t *out, size_t length)
     WireSeedStream stream;
     int result;
     (void)context;
-    if (length!=64U || random_offset>=THREE_RUN_STEPS*64U || (random_offset%64U)!=0U) { return -1; }
-    if (wire_seed_stream_init_id(&stream,three_mask_key,three_first+random_offset/64U,4U)!=0) { return -1; }
-    result=wire_seed_read(&stream,out,64U);
+    if (length!=SC_TRUNC_MASK_BYTES || random_offset>=THREE_RUN_STEPS*SC_TRUNC_MASK_BYTES || (random_offset%SC_TRUNC_MASK_BYTES)!=0U) { return -1; }
+    if (wire_seed_stream_init_id(&stream,three_mask_key,three_first+random_offset/SC_TRUNC_MASK_BYTES,4U)!=0) { return -1; }
+    result=wire_seed_read(&stream,out,SC_TRUNC_MASK_BYTES);
     memset(&stream,0,sizeof(stream));
     if (result!=0) { return -1; }
 #if THREE_BOARD_IP570_STATE3
-    third_mask[(random_offset/64U)%THIRD_MASK_WINDOW]=(uint16_t)((unsigned)out[46] | ((unsigned)out[47]<<8));
+    third_mask[(random_offset/SC_TRUNC_MASK_BYTES)%THIRD_MASK_WINDOW]=(uint16_t)((unsigned)out[2U*SC_TRUNC_MASK_STRIDE+SC_TRUNC_R_BYTES] | ((unsigned)out[2U*SC_TRUNC_MASK_STRIDE+SC_TRUNC_R_BYTES+1U]<<8));
 #endif
-    random_offset+=64U;
+    random_offset+=SC_TRUNC_MASK_BYTES;
     return 0;
 }
 #if !THREE_BOARD_IP570_STATE3

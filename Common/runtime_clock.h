@@ -1,6 +1,7 @@
 #ifndef SECURE_CONTROL_RUNTIME_CLOCK_H
 #define SECURE_CONTROL_RUNTIME_CLOCK_H
 #include <stdint.h>
+#include "ip570_schedule.h"
 
 #if defined(THREE_BOARD_IP570_DRIVE) && THREE_BOARD_IP570_DRIVE
 #define RUNTIME_PROFILE_ENABLED 0
@@ -23,20 +24,29 @@ static inline void RuntimeClock_AdvanceTick(uint32_t tick)
  * counter; IRQ masking must remain shorter than one 65.536 ms wrap. */
 static inline void RuntimeClock_WallTick(void)
 {
-#if RUNTIME_PROFILE_ENABLED && (defined(__CC_ARM) || defined(__arm__) || defined(__thumb__))
+#if (RUNTIME_PROFILE_ENABLED || IP570_SCHEDULE_REPLAY) && (defined(__CC_ARM) || defined(__arm__) || defined(__thumb__))
     uint32_t tick = *(volatile uint32_t *)0x40000024UL;
     RuntimeClock_AdvanceTick(tick);
 #endif
 }
-static inline uint32_t RuntimeClock_WallCycles(void)
+static inline uint32_t RuntimeClock_WallUs(void)
 {
-#if RUNTIME_PROFILE_ENABLED && (defined(__CC_ARM) || defined(__arm__) || defined(__thumb__))
+#if (RUNTIME_PROFILE_ENABLED || IP570_SCHEDULE_REPLAY) && (defined(__CC_ARM) || defined(__arm__) || defined(__thumb__))
     uint32_t mask = __get_PRIMASK(), elapsed;
     __disable_irq();
     elapsed = g_run_wall_us + (uint16_t)(*(volatile uint32_t *)0x40000024UL - g_run_wall_tick);
     __set_PRIMASK(mask);
+    return elapsed;
+#else
+    return 0U;
+#endif
+}
+
+static inline uint32_t RuntimeClock_WallCycles(void)
+{
+#if RUNTIME_PROFILE_ENABLED
     /* Same 72 MHz unit as DWT, including sleep; short differences only. */
-    return elapsed * 72U;
+    return RuntimeClock_WallUs() * 72U;
 #else
     return 0U;
 #endif

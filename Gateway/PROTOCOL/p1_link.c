@@ -124,6 +124,9 @@ int client_drive_masks(FieldElement masks[SC_STATE], const uint8_t key[32],
                        uint64_t epoch, uint64_t next_step)
 {
     uint8_t nonce[12]={'C','R','0','2'}, epoch_block[64];
+#if THREE_BOARD_IP570_VENDOR_MATCH == 8
+    nonce[2]='5'; nonce[3]='3';
+#endif
     WireSeedStream stream;
     unsigned i;
     if (!epoch) { return -1; }
@@ -146,7 +149,7 @@ int client_drive_masks(FieldElement masks[SC_STATE], const uint8_t key[32],
 
 void client_drive_state_correction(int32_t delta_q16, int32_t r_delta_q16, int32_t correction[4])
 {
-#if THREE_BOARD_IP570_VENDOR_MATCH >= 3
+#if THREE_BOARD_IP570_VENDOR_MATCH >= 3 && THREE_BOARD_IP570_VENDOR_MATCH != 8
     (void)delta_q16;
     (void)r_delta_q16;
     memset(correction,0,4U*sizeof(*correction));

@@ -16,31 +16,82 @@ int32_t MrDrivePwm(int64_t request, uint32_t supply_mv)
 #endif
 
 #if THREE_BOARD_IP570_DRIVE && defined(MR_MOTION_FF_LIMIT_MV)
-int32_t MrMotionFeedforwardMv(int32_t travel_q16, int64_t request_q32, int32_t previous_mv)
+static void motion_off(MrMotionFfState *s)
 {
-    /* tanh(v / 20 mm/s), with 60 ms encoder travel and Q15 interpolation. */
-    static const uint16_t tanh_q15[17] = {0, 8025, 15143, 20813, 24956, 27797, 29660, 30847, 31589, 32048, 32329, 32501, 32606, 32670, 32708, 32732, 32746};
-    uint32_t distance = (uint32_t)(travel_q16 < 0 ? -(int64_t)travel_q16 : travel_q16);
-    uint32_t speed_weight = 32768U;
-    int32_t request_mv = (int32_t)((request_q32 < 0 ? -request_q32 : request_q32) *
-                                  1000 / INT64_C(4294967296));
-    int32_t target = 0;
-    if (distance < 315U) {
-        /* 0.25 * 0.020 m/s * 0.060 s = 19.6608 position Q16 counts. */
-        uint32_t index_q8 = distance * 2560000U / 196608U;
-        uint32_t index = index_q8 >> 8;
-        speed_weight = tanh_q15[index] +
-                       (tanh_q15[index + 1U] - tanh_q15[index]) * (index_q8 & 255U) / 256U;
+    s->previous_mv=0; s->direction=s->candidate=0; s->confirmed=0;
+}
+void MrMotionFfReset(MrMotionFfState *s)
+{
+    if (s) { memset(s,0,sizeof(*s)); }
+}
+int32_t MrMotionFeedforwardUpdate(MrMotionFfState *s, int32_t position_counts,
+                                  uint64_t step, int64_t request_q32, uint32_t supply_mv)
+{
+    static const uint16_t tanh_q15[17] = {0,8025,15143,20813,24956,27797,29660,30847,31589,32048,32329,32501,32606,32670,32708,32732,32746};
+    const int64_t scale=INT64_C(4294967296);
+    int32_t d20=0,d60=0,sign,request_mv,target,available,headroom;
+    int64_t magnitude;
+    uint32_t distance,speed_weight=32768U,t,weight;
+    if (!s) { return 0; }
+    if (supply_mv<7000U || supply_mv>14000U || position_counts< -65535 || position_counts>65535 ||
+        request_q32< -MR_U_LIMIT_Q32 || request_q32>MR_U_LIMIT_Q32) {
+        MrMotionFfReset(s); return 0;
     }
-    if (request_mv > 500) {
-        uint32_t t = request_mv >= 2000 ? 32768U : (uint32_t)(request_mv - 500) * 32768U / 1500U;
-        uint32_t weight = ((t * t) >> 15) * (98304U - 2U * t) >> 15;
-        target = (int32_t)(((MR_MOTION_FF_LIMIT_MV * speed_weight >> 15) * weight) >> 15);
-        if (travel_q16 < 0) { target = -target; }
+    if (s->samples && (s->last_step==UINT64_MAX || step!=s->last_step+1U)) {
+        MrMotionFfReset(s);
     }
-    if (target > previous_mv + 150) { return previous_mv + 150; }
-    if (target < previous_mv - 150) { return previous_mv - 150; }
-    return target;
+    if (s->samples) { d20=position_counts-s->positions[(unsigned)((step+3U)&3U)]; }
+    if (s->samples>=MR_MOTION_FF_SPEED_WINDOW) {
+        int32_t delta=position_counts-s->positions[(unsigned)((step+4U-MR_MOTION_FF_SPEED_WINDOW)&3U)];
+        /* Express the displacement in 60ms-equivalent counts to preserve speed thresholds. */
+        d60=delta*3/MR_MOTION_FF_SPEED_WINDOW;
+    }
+    s->positions[(unsigned)(step&3U)]=position_counts; s->last_step=step;
+    if (s->samples<4U) { ++s->samples; }
+    if (d20==0) {
+        if (s->zero_samples<MR_MOTION_FF_ZERO_SAMPLES) { ++s->zero_samples; }
+    } else { s->zero_samples=0; }
+    magnitude=request_q32<0?-request_q32:request_q32;
+    sign=request_q32>0?1:-1;
+    distance=(uint32_t)(d60<0?-d60:d60);
+    if (s->samples<MR_MOTION_FF_SPEED_WINDOW+1U || magnitude<=MR_MOTION_FF_OFF_MV*scale/1000 ||
+        distance<=MR_MOTION_FF_OFF_COUNTS || s->zero_samples>=MR_MOTION_FF_ZERO_SAMPLES) {
+        motion_off(s); return 0;
+    }
+    if (s->direction) {
+        if (sign!=s->direction || d20*s->direction<0 || d60*s->direction<0) {
+            motion_off(s); return 0;
+        }
+    } else {
+        if (magnitude<MR_MOTION_FF_ON_MV*scale/1000 || distance<MR_MOTION_FF_ON_COUNTS ||
+            d20*sign<=0 || d60*sign<=0) { motion_off(s); return 0; }
+        if (s->candidate!=sign) { s->candidate=(int8_t)sign; s->confirmed=0; }
+        if (++s->confirmed<MR_MOTION_FF_CONFIRM) { return 0; }
+        s->direction=(int8_t)sign;
+    }
+    /* Same 60ms tanh curve, now with confirmed direction and fast withdrawal. */
+    distance=(uint32_t)(((int64_t)distance*MR_POSITION_Q16_NUMERATOR+500000)/1000000);
+    if (distance<315U) {
+        uint32_t index_q8=distance*2560000U/196608U,index=index_q8>>8;
+        speed_weight=tanh_q15[index]+((tanh_q15[index+1U]-tanh_q15[index])*(index_q8&255U)/256U);
+    }
+    request_mv=(int32_t)(magnitude*1000/scale);
+    t=request_mv>=2000?32768U:(uint32_t)(request_mv-500)*32768U/1500U;
+    weight=((t*t)>>15)*(98304U-2U*t)>>15;
+    target=(int32_t)(((MR_MOTION_FF_LIMIT_MV*speed_weight>>15)*weight)>>15);
+    available=(int32_t)(supply_mv*MR_DRIVE_PWM_MAX/7200U);
+    if (available>12000) { available=12000; }
+    headroom=(int32_t)((((int64_t)available*scale/1000)-magnitude)*1000/scale);
+    if (headroom<=0) { s->previous_mv=0; return 0; }
+    if (target>headroom) { target=headroom; }
+    {
+        int32_t previous=s->previous_mv<0?-s->previous_mv:s->previous_mv;
+        if (target>previous+(int32_t)MR_MOTION_FF_RISE_MV) {
+            target=previous+(int32_t)MR_MOTION_FF_RISE_MV;
+        }
+    }
+    s->previous_mv=s->direction*target;
+    return s->previous_mv;
 }
 #endif
 
@@ -111,6 +162,9 @@ int16_t MrLowSpeedTrim(MrLowSpeedState *state, int32_t position, int32_t angle, 
 
 static uint32_t frame_profile_version(uint32_t profile)
 {
+#if IP570_SCHEDULE_REPLAY
+    if (profile==MR_WIRE_PROFILE) { return 2U; }
+#endif
     return profile==MR_IP570_DRIVE_PROFILE || profile==MR_IP570_LOW_SPEED_PROFILE ||
            profile==MR_IP570_BDF2_PROFILE || profile==MR_IP570_VENDOR_MATCH_PROFILE ||
            profile==MR_IP570_REQUEST_ONLY_PROFILE || profile==MR_IP570_OBSERVER_24_PROFILE ||
@@ -169,9 +223,9 @@ int MrValidProfile(const uint8_t *frame, uint8_t type, uint64_t session, uint64_
 
 void MrFrame(uint8_t *frame, uint8_t type, uint64_t session, uint64_t step)
 {
-    MrFrameProfile(frame,type,session,step,MR_PROFILE);
+    MrFrameProfile(frame,type,session,step,MR_WIRE_PROFILE);
 }
 int MrValid(const uint8_t *frame, uint8_t type, uint64_t session, uint64_t step)
 {
-    return MrValidProfile(frame,type,session,step,MR_PROFILE);
+    return MrValidProfile(frame,type,session,step,MR_WIRE_PROFILE);
 }
