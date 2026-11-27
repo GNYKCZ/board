@@ -6,7 +6,7 @@
 #endif
 
 #ifndef GW_PREFILL_STOCK
-#define GW_PREFILL_STOCK 4U
+#define GW_PREFILL_STOCK 2U
 #endif
 #ifndef GW_LIVE_REFILL_TRACE
 #define GW_LIVE_REFILL_TRACE 0

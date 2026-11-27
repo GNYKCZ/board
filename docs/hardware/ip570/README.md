@@ -8,4 +8,4 @@
 | [WHEELTEC IP570 底板原理图](wheeltec-ip570-baseboard.pdf) | `6.原理图/WHEELTEC 倒立摆 底板原理图.pdf` | `9f740d7e1a1030c8c9863f75f2e699e6448972ed22ddafb70ee240d0bb23ee78` |
 | [STM32F103C8 芯片数据手册](stm32f103c8-datasheet.pdf) | `8.传感器与芯片数据手册/1.STM32F103技术文档/STM32C8.pdf` | `906f54688f5b8a3b4374cc848aa683f8eeee47398907a7a058626d7c5d0ec640` |
 
-[四板架构与接线](../../FOUR_BOARD_ARCHITECTURE.md) · [Profile 52 S2 构建说明](../../IP570_PROFILE52_S2.md)
+[四板原型概览](../../../README.md) · [Profile 52 S2 构建说明](../../IP570_PROFILE52_S2.md)
