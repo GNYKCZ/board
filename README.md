@@ -1,0 +1,14 @@
+# IP570 Profile 52 S2 四板基线
+
+本仓库的 `main` 提供实驱 Profile 52 S2。四块板分别负责网关调度、传感与电机执行，以及两方协议计算。G 启动时预装 **两拍**，材料池仍为 **四槽**。实驱使用 20 ms 周期，计划运行 4,096 拍。
+
+| 板 | 职责 | Keil 工程 | 目标 |
+| --- | --- | --- | --- |
+| G | 网关、材料生成与补料调度 | [G.uvprojx](Gateway/G.uvprojx) | `Live52` |
+| M | 传感器采样与电机执行 | [M.uvprojx](motor/USER/M.uvprojx) | `Live52` |
+| P1 | 协议计算方 1 | [P1.uvprojx](P1/P1.uvprojx) | `Live52` |
+| P2 | 协议计算方 2 | [P2.uvprojx](P2/P2.uvprojx) | `Live52` |
+
+连接顺序为 M↔G、G↔P1、G↔P2 和 P1↔P2。源码内部的 `THREE_BOARD` 标识指 G、P1、P2 协议子系统。完整实驱原型还包括 M，四个工程都需参与构建。
+
+[构建说明](docs/IP570_PROFILE52_S2.md) · [主控与底板原理图、芯片手册](docs/hardware/ip570/README.md)
