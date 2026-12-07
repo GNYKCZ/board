@@ -88,6 +88,7 @@ class Scenario:
     drop_link: str = ""
     retry_wait_us: int = 0
     suppress_peer_dummy: bool = False
+    wifi_links: tuple[str, ...] = LINKS
 
 
 class Network:
@@ -134,7 +135,7 @@ class Network:
             self.pending.remove(lane)
             complete()
 
-        if self.scenario.rate_mbps:
+        if self.scenario.rate_mbps and link in self.scenario.wifi_links:
             start = max(self.available, now)
             counts["max_queue_us"] = max(counts["max_queue_us"], start - now)
             finish = start + self.airtime(lengths)
@@ -421,6 +422,7 @@ def run(scenario, slots, seed, output_dir, trace_slot=None):
         "radio_mbps": scenario.rate_mbps, "overhead_us": scenario.overhead_us,
         "jitter_us": scenario.jitter_us, "drop_link": scenario.drop_link, "links": network.links,
         "suppress_peer_dummy": scenario.suppress_peer_dummy,
+        "wifi_links": scenario.wifi_links if scenario.rate_mbps else (),
     }
     if trace_slot is not None:
         summary["command_breakdown"] = command_breakdown(motor, network, trace_slot)
@@ -451,7 +453,11 @@ def main():
         cases += [Scenario("wifi-6mbps", 6, 200, 50), Scenario("wifi-12mbps", 12, 200, 50),
                   Scenario("wifi-24mbps-guarded", 24, 350, 100),
                   Scenario("wifi-54mbps", 54, 200, 50), Scenario("wifi-24mbps-low-overhead", 24, 100, 50),
-                  Scenario("wifi-24mbps-no-dummy", 24, 200, 50, suppress_peer_dummy=True)]
+                  Scenario("wifi-24mbps-no-dummy", 24, 200, 50, suppress_peer_dummy=True),
+                  Scenario("wifi-p1-p2-only", 24, 200, 50, suppress_peer_dummy=True, wifi_links=("P1-P2",)),
+                  Scenario("wifi-p1-p2-only-low-overhead", 24, 100, 50,
+                           suppress_peer_dummy=True, wifi_links=("P1-P2",)),
+                  Scenario("wifi-g-p1-only", 24, 200, 50, wifi_links=("G-P1",))]
         cases += [Scenario(f"retry-{link.lower()}", 24, 200, 50, link, 300) for link in LINKS]
         cases += [Scenario("retry-expired", 24, 200, 50, "G-P1", 9000)]
         unknown = set(args.cases) - {case.name for case in cases}
@@ -477,7 +483,8 @@ def main():
         raise SystemExit("A completed command or PWM differed from the wired control")
     for result in summaries:
         name = result["scenario"]
-        if name in {"wired", "wifi-fast", "wifi-54mbps", "wifi-24mbps-low-overhead", "wifi-24mbps-no-dummy"} and result["failure"]:
+        if name in {"wired", "wifi-fast", "wifi-54mbps", "wifi-24mbps-low-overhead", "wifi-24mbps-no-dummy",
+                    "wifi-p1-p2-only", "wifi-p1-p2-only-low-overhead", "wifi-g-p1-only"} and result["failure"]:
             raise SystemExit(f"Nominal check failed: {name}")
         if name.startswith("drop-") and (result["drops"] != 1 or result["failure"] != "command_deadline"):
             raise SystemExit(f"Unexpected loss handling: {name}")
