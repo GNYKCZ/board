@@ -95,3 +95,15 @@ python -X utf8 tests/wifi_sim/simulate.py --slots 128 --output tests/Build/wifi_
 | 三条链路，P1–P2 省去空口占位 | 200 µs | 2.928 / 2.953 ms |
 
 P1–P2 原有 SPI 同时移位双向字节，直接映射到单信道 Wi-Fi 后，每个有效方向都要占用一次空口。P1–P2 无线桥接仍须保持会话、拍号、阶段和发送方向，直到对端确认本轮状态才能向协议报告完成。模型保留截断与双方 READY，省去的帧只对应 SPI 占位。把传输确认合入后续有效帧需要等价性及丢失、重复、乱序测试，未包含在本对照中。
+
+## P1–P2 可复用桥接代码
+
+`Platform/WIFI/peer_radio.c` 编进主机仿真的 P1/P2 DLL。此模块校验原 SPI CRC，把有效帧加上 8 字节会话号和 4 字节方向序号。单向 SPI 事务的零占位由本地生成并补原 CRC。接收端跟踪每个方向的序号，拒收旧会话、乱序、CRC 错误或与当前 SPI 接收长度不符的有效帧。最近已接收的重复包返回独立结果，允许调用方再次确认而无需重复交给 SPI。补发预算以本地单调时钟计算，包含下游所需时间，且最多允许一次。
+
+```powershell
+python -X utf8 tests/wifi_sim/simulate.py --slots 128 --output tests/Build/wifi_bridge --cases wifi-fast wifi-24mbps-no-dummy wifi-peer-bridge retry-peer-bridge retry-peer-bridge-expired
+python -X utf8 tests/wifi_sim/check_peer_radio.py tests/Build/wifi_bridge
+python -X utf8 tests/wifi_sim/simulate.py --output tests/Build/wifi_bridge_full --cases wifi-peer-bridge
+```
+
+`wifi-peer-bridge` 让 P1/P2 的帧经过真实 C 编解码与接收序号检查，空口计入新增头部。三条链路依然经过无线时延模型。ESP-IDF 的 SPI DMA、READY GPIO、ESP-NOW 对端 MAC 验证、应用层确认与实际补发队列仍由硬件适配层实现。硬件适配器应在可信的启动握手后安装会话号，按方向保留未确认数据；本地完成事件需遵守原状态机的阶段和拍号。仿真里的补发触发和时钟仍由主机提供。

@@ -34,7 +34,7 @@ def build(cc, output_dir):
         "field", "wire", "wire_identity", "secure_compute", "material_pool",
         "round_runtime", "p2_client", "test_records", "wire_self_test",
     )]
-    peers = common + ["Platform/peer_service.c", "Gateway/PROTOCOL/p1_link.c",
+    peers = common + ["Platform/peer_service.c", "Platform/WIFI/peer_radio.c", "Gateway/PROTOCOL/p1_link.c",
                       "Gateway/PROTOCOL/session_wire.c", "tests/wifi_sim/peer_io.c"]
     gateway = [f"Gateway/{path}.c" for path in (
         "APP/gateway", "APP/session", "APP/control_round", "MATERIAL/dealer",
@@ -89,10 +89,74 @@ class Scenario:
     retry_wait_us: int = 0
     suppress_peer_dummy: bool = False
     wifi_links: tuple[str, ...] = LINKS
+    peer_bridge: bool = False
+
+
+class PeerRadioReceiver(C.Structure):
+    _fields_ = [("epoch", C.c_uint64), ("last_sequence", C.c_uint32),
+                ("last_length", C.c_uint16), ("last_crc", C.c_uint16)]
+
+
+class PeerBridge:
+    """Exercise the portable bridge with separate receivers at both peers."""
+
+    def __init__(self, p1):
+        self.api = p1
+        ref = C.POINTER(PeerRadioReceiver)
+        self.api.PeerRadio_Init.argtypes = [ref, C.c_uint64]
+        self.api.PeerRadio_Init.restype = None
+        self.api.PeerRadio_Pack.argtypes = [C.c_void_p, C.c_size_t, C.c_uint64, C.c_uint32,
+                                           C.c_char_p, C.c_size_t]
+        self.api.PeerRadio_MakePlaceholder.argtypes = [C.c_void_p, C.c_size_t]
+        self.api.PeerRadio_Receive.argtypes = [ref, C.c_char_p, C.c_size_t, C.c_void_p, C.c_size_t]
+        self.api.PeerRadio_RetryFits.argtypes = [C.c_uint64, C.c_uint64, C.c_uint32, C.c_uint]
+        self.epoch = None
+        self.receivers = (PeerRadioReceiver(), PeerRadioReceiver())
+        self.next_sequence = [1, 1]
+        self.duplicates = 0
+
+    def check_session(self, frame1, frame2):
+        if frame1[:1] == frame2[:1] == b"\x61" and len(frame1) == len(frame2) == 52:
+            epoch = int.from_bytes(frame1[42:50], "big")
+            if not epoch or epoch != int.from_bytes(frame2[42:50], "big"):
+                raise RuntimeError("P1 and P2 presented different startup epochs")
+            if epoch != self.epoch:
+                self.epoch = epoch
+                self.next_sequence = [1, 1]
+                for receiver in self.receivers:
+                    self.api.PeerRadio_Init(C.byref(receiver), epoch)
+        if self.epoch is None:
+            raise RuntimeError("No validated startup epoch for the peer bridge")
+
+    def pack(self, sender, frame):
+        buffer = C.create_string_buffer(1470)
+        length = self.api.PeerRadio_Pack(buffer, len(buffer), self.epoch, self.next_sequence[sender], frame, len(frame))
+        if length < 0:
+            raise RuntimeError("Bridge refused a local SPI frame")
+        if length:
+            self.next_sequence[sender] += 1
+        return buffer.raw[:length]
+
+    def unpack(self, recipient, packet, frame_length):
+        target = C.create_string_buffer(frame_length)
+        if not packet:
+            if self.api.PeerRadio_MakePlaceholder(target, frame_length) != 0:
+                raise RuntimeError("Bridge could not recreate SPI placeholder")
+            return target.raw
+        receiver = C.byref(self.receivers[recipient])
+        if self.api.PeerRadio_Receive(receiver, packet, len(packet), target, frame_length) != 1:
+            raise RuntimeError("Bridge refused the next valid peer packet")
+        if not self.duplicates:
+            # Emulate a repeated datagram after local delivery and after its
+            # acknowledgement was lost. The owner only receives the first one.
+            if self.api.PeerRadio_Receive(receiver, packet, len(packet), None, 0) != 0:
+                raise RuntimeError("Bridge did not detect a repeated datagram")
+            self.duplicates += 1
+        return target.raw
 
 
 class Network:
-    def __init__(self, scenario, seed, trace_slot=None):
+    def __init__(self, scenario, seed, trace_slot=None, bridge=None):
         self.scenario = scenario
         self.random = random.Random(seed)
         self.events = []
@@ -108,6 +172,7 @@ class Network:
         self.trace_slot = trace_slot
         self.slot = -1
         self.trace = []
+        self.bridge = bridge
 
     def sample(self, cutoff):
         self.slot += 1
@@ -158,7 +223,13 @@ class Network:
             return  # The original transaction stays pending until M times out.
         cutoff = self.command_cutoff
         ready = finish + self.scenario.retry_wait_us
-        if ready + M_SPI_US >= cutoff:
+
+        def fits(now, cost):
+            if self.bridge and link == "P1-P2":
+                return self.bridge.api.PeerRadio_RetryFits(now, cutoff, cost, self.retries)
+            return now + cost < cutoff
+
+        if not fits(ready, M_SPI_US):
             self.retry_expired += 1
             return
 
@@ -166,7 +237,7 @@ class Network:
             start = max(self.available, now)
             end = start + self.airtime(lengths[:1])
             finish_on_tick = math.ceil(end / TICK_US) * TICK_US
-            if finish_on_tick + M_SPI_US >= cutoff:
+            if not fits(now, finish_on_tick - now + M_SPI_US):
                 self.retry_expired += 1
                 return
             self.available = end
@@ -190,20 +261,30 @@ def route(g, p1, p2, network, now):
     if "peer" not in network.pending and (length := p1.host_peer_length()) and p2.host_peer_length() == length:
         raw1 = C.string_at(p1.host_peer_data(), length)
         raw2 = C.string_at(p2.host_peer_data(), length)
+        bridge = network.bridge
+        if bridge:
+            bridge.check_session(raw1, raw2)
+            packet1, packet2 = bridge.pack(0, raw1), bridge.pack(1, raw2)
 
         def peer_done(data1=raw1, data2=raw2):
+            if bridge:
+                data1 = bridge.unpack(1, packet1, len(data1))
+                data2 = bridge.unpack(0, packet2, len(data2))
             p1.host_peer_deliver(data2, len(data2))
             p2.host_peer_deliver(data1, len(data1))
 
         # The wired peer DMA clocks an all-zero dummy body plus its CRC for
         # one-way phases. Model rebuilding that frame at the local bridge.
         # Both owners still see exactly the bytes and completion they expect.
-        transmitted = tuple(raw for raw in (raw1, raw2)
-                            if not network.scenario.suppress_peer_dummy or any(raw[:-2]))
+        if bridge:
+            transmitted = tuple((len(packet), raw[0]) for packet, raw in ((packet1, raw1), (packet2, raw2)) if packet)
+        else:
+            transmitted = tuple((len(raw), raw[0]) for raw in (raw1, raw2)
+                                if not network.scenario.suppress_peer_dummy or any(raw[:-2]))
         if not transmitted:
             raise RuntimeError("Peer transaction has no real frame")
-        network.transport(now, "peer", "P1-P2", tuple(map(len, transmitted)), peer_done,
-                          tuple(raw[0] for raw in transmitted))
+        lengths, tags = zip(*transmitted)
+        network.transport(now, "peer", "P1-P2", lengths, peer_done, tags)
 
     for lane, src, dst in (("g-tx", g, p1), ("p1-tx", p1, g)):
         if lane not in network.pending and (length := src.host_uart_tx_length()) and dst.host_uart_rx_length() == length:
@@ -380,7 +461,8 @@ def command_breakdown(motor, network, trace_slot):
 def run(scenario, slots, seed, output_dir, trace_slot=None):
     g, p1, p2 = load_firmware(output_dir)
     motor = Motor(g, trace_slot)
-    network = Network(scenario, seed, trace_slot)
+    bridge = PeerBridge(p1) if scenario.peer_bridge else None
+    network = Network(scenario, seed, trace_slot, bridge)
     g.Gateway_Init()
     for peer in (p1, p2):
         peer.host_init()
@@ -422,6 +504,7 @@ def run(scenario, slots, seed, output_dir, trace_slot=None):
         "radio_mbps": scenario.rate_mbps, "overhead_us": scenario.overhead_us,
         "jitter_us": scenario.jitter_us, "drop_link": scenario.drop_link, "links": network.links,
         "suppress_peer_dummy": scenario.suppress_peer_dummy,
+        "peer_bridge_duplicates_filtered": bridge.duplicates if bridge else 0,
         "wifi_links": scenario.wifi_links if scenario.rate_mbps else (),
     }
     if trace_slot is not None:
@@ -460,6 +543,9 @@ def main():
                   Scenario("wifi-g-p1-only", 24, 200, 50, wifi_links=("G-P1",))]
         cases += [Scenario(f"retry-{link.lower()}", 24, 200, 50, link, 300) for link in LINKS]
         cases += [Scenario("retry-expired", 24, 200, 50, "G-P1", 9000)]
+        cases += [Scenario("wifi-peer-bridge", 24, 200, 50, suppress_peer_dummy=True, peer_bridge=True),
+                  Scenario("retry-peer-bridge", 24, 200, 50, "P1-P2", 300, suppress_peer_dummy=True, peer_bridge=True),
+                  Scenario("retry-peer-bridge-expired", 24, 200, 50, "P1-P2", 9000, suppress_peer_dummy=True, peer_bridge=True)]
         unknown = set(args.cases) - {case.name for case in cases}
         if unknown:
             parser.error(f"unknown scenarios: {', '.join(sorted(unknown))}")
@@ -484,14 +570,14 @@ def main():
     for result in summaries:
         name = result["scenario"]
         if name in {"wired", "wifi-fast", "wifi-54mbps", "wifi-24mbps-low-overhead", "wifi-24mbps-no-dummy",
-                    "wifi-p1-p2-only", "wifi-p1-p2-only-low-overhead", "wifi-g-p1-only"} and result["failure"]:
+                    "wifi-p1-p2-only", "wifi-p1-p2-only-low-overhead", "wifi-g-p1-only", "wifi-peer-bridge"} and result["failure"]:
             raise SystemExit(f"Nominal check failed: {name}")
         if name.startswith("drop-") and (result["drops"] != 1 or result["failure"] != "command_deadline"):
             raise SystemExit(f"Unexpected loss handling: {name}")
-        if name.startswith("retry-") and name != "retry-expired":
+        if name.startswith("retry-") and not name.endswith("-expired"):
             if result["retries"] != 1 or result["failure"]:
                 raise SystemExit(f"Retry did not recover the injected loss: {name}")
-        if name == "retry-expired" and (result["retries"], result["retry_expired"], result["failure"]) != (0, 1, "command_deadline"):
+        if name.endswith("-expired") and (result["retries"], result["retry_expired"], result["failure"]) != (0, 1, "command_deadline"):
             raise SystemExit("An expired retry was not rejected")
 
 
