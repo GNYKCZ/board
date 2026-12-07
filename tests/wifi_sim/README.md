@@ -58,3 +58,22 @@ python -X utf8 tests/wifi_sim/simulate.py --slots 128 --output tests/Build/wifi_
 | 24 Mbit/s，补发等待超过命令期限 | 0 | M 在首拍触发命令截止 |
 
 `retry-*` 模拟发现丢包并等待 300 µs 后单次补发，按共享信道再排队。预计补发完成与 M 的 SPI 读回触及截止时，模型放弃补发。该试验使用确定性的单次故障，尚未验证真实 ESP32 的丢包检测、序号去重或连续丢包恢复。实机使用该策略前，应以台架测到的报文耗时、确认延迟、完整命令时间和下一拍准备余量为准。
+
+## 命令延迟分解
+
+```powershell
+python -X utf8 tests/wifi_sim/simulate.py --slots 128 --trace-slot 30 --output tests/Build/wifi_timing --cases wifi-fast wifi-54mbps wifi-24mbps-low-overhead wifi-24mbps-no-dummy
+```
+
+以第 31 拍为例。下表按实际时间区间计数，信道排队与其他帧占用重叠时只计一次。逐帧申请时间、空口区间和报文类型见 `summary.json` 的 `command_breakdown`。
+
+| 默认开销场景 | M 的两次 SPI | 无线载荷发送 | 无线固定开销和抖动 | 其他模拟间隙 | 本拍命令延迟 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 24 Mbit/s | 456 µs | 202 µs | 2726 µs | 169 µs | 3553 µs |
+| 54 Mbit/s | 456 µs | 94 µs | 2726 µs | 202 µs | 3478 µs |
+
+该拍 G 先向 P1 下发输入并向 P2 发许可，然后 P1/P2 依次完成后缀、截断和两个 READY 阶段，G 收齐两份结果后由 M 发起 SPI 读回。四段 P1–P2 交换在 24 Mbit/s 下占用 1959 µs，其中三个单向阶段各含一个 SPI 占位帧。
+
+`wifi-24mbps-no-dummy` 省去这三个占位的空口发送。模型仍把正确的零填充与 CRC 交给本地 SPI 接口，再触发协议完成事件。第 31 拍由 12 帧降至 9 帧，128 拍最大命令延迟由 3.703 ms 降至 2.953 ms，Q32 请求及模拟 PWM 与有线逐拍一致。真实 ESP32 桥接器需要按会话、拍号和阶段维护对应关系并反馈完成，具体控制报文及开销另行测量。
+
+`wifi-24mbps-low-overhead` 将每帧固定开销假设由 200 µs 降到 100 µs，保留原抖动和帧数，128 拍最大命令延迟为 2.503 ms。该项给出每帧开销的敏感度，开销数值来自模型设定。真实桥接需要分段打点测量 STM32 交帧、ESP32 发送、对端收到与 STM32 消费的时间。

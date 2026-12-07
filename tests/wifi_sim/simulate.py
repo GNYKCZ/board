@@ -87,10 +87,11 @@ class Scenario:
     jitter_us: int = 0
     drop_link: str = ""
     retry_wait_us: int = 0
+    suppress_peer_dummy: bool = False
 
 
 class Network:
-    def __init__(self, scenario, seed):
+    def __init__(self, scenario, seed, trace_slot=None):
         self.scenario = scenario
         self.random = random.Random(seed)
         self.events = []
@@ -103,8 +104,12 @@ class Network:
         self.command_cutoff = None
         self.links = {name: {"frames": 0, "bytes": 0, "max_queue_us": 0, "max_payload_bytes": 0} for name in LINKS}
         self.startup_bytes = None
+        self.trace_slot = trace_slot
+        self.slot = -1
+        self.trace = []
 
     def sample(self, cutoff):
+        self.slot += 1
         self.command_cutoff = cutoff
         if self.startup_bytes is None:
             self.startup_bytes = sum(link["bytes"] for link in self.links.values())
@@ -118,7 +123,7 @@ class Network:
                    + self.scenario.overhead_us
                    + self.random.randint(0, self.scenario.jitter_us) for length in lengths)
 
-    def transport(self, now, lane, link, lengths, complete):
+    def transport(self, now, lane, link, lengths, complete, frame_types):
         counts = self.links[link]
         counts["frames"] += len(lengths)
         counts["bytes"] += sum(lengths)
@@ -134,6 +139,14 @@ class Network:
             counts["max_queue_us"] = max(counts["max_queue_us"], start - now)
             finish = start + self.airtime(lengths)
             self.available = finish
+            if self.trace_slot is not None and self.slot in (self.trace_slot - 1, self.trace_slot):
+                payload_us = sum(math.ceil(length * 8 / self.scenario.rate_mbps) for length in lengths)
+                self.trace.append({
+                    "link": link, "types": [f"0x{tag:02x}" for tag in frame_types],
+                    "bytes": sum(lengths), "frames": len(lengths), "queued_us": now,
+                    "air_start_us": start, "air_end_us": finish,
+                    "payload_us": payload_us, "fixed_and_jitter_us": finish - start - payload_us,
+                })
         else:
             finish = now + (20 * sum(lengths) if link == "G-P1" else math.ceil(max(lengths) * 8 / 2.25))
         if self.command_cutoff is None or self.scenario.drop_link != link or self.dropped:
@@ -181,7 +194,15 @@ def route(g, p1, p2, network, now):
             p1.host_peer_deliver(data2, len(data2))
             p2.host_peer_deliver(data1, len(data1))
 
-        network.transport(now, "peer", "P1-P2", (length, length), peer_done)
+        # The wired peer DMA clocks an all-zero dummy body plus its CRC for
+        # one-way phases. Model rebuilding that frame at the local bridge.
+        # Both owners still see exactly the bytes and completion they expect.
+        transmitted = tuple(raw for raw in (raw1, raw2)
+                            if not network.scenario.suppress_peer_dummy or any(raw[:-2]))
+        if not transmitted:
+            raise RuntimeError("Peer transaction has no real frame")
+        network.transport(now, "peer", "P1-P2", tuple(map(len, transmitted)), peer_done,
+                          tuple(raw[0] for raw in transmitted))
 
     for lane, src, dst in (("g-tx", g, p1), ("p1-tx", p1, g)):
         if lane not in network.pending and (length := src.host_uart_tx_length()) and dst.host_uart_rx_length() == length:
@@ -191,7 +212,7 @@ def route(g, p1, p2, network, now):
                 receiver.host_uart_deliver(data, len(data))
                 sender.host_uart_tx_done()
 
-            network.transport(now, lane, "G-P1", (length,), uart_done)
+            network.transport(now, lane, "G-P1", (length,), uart_done, (frame[0],))
 
     if "p2" in network.pending or not (length := g.host_spi_length()) or not p2.host_spi_ready():
         return
@@ -206,6 +227,7 @@ def route(g, p1, p2, network, now):
             p2.host_spi_tx_done(length)
 
         lengths = (length,)
+        types = (reply[0],)
     else:
         if not request[0]:
             raise RuntimeError("G asked to read while P2 was listening")
@@ -217,13 +239,14 @@ def route(g, p1, p2, network, now):
             g.host_spi_complete(reply, length)
 
         lengths = (length, length) if length == boot_bytes else (length,)
-    network.transport(now, "p2", "G-P2", lengths, spi_done)
+        types = (request[0], reply[0]) if length == boot_bytes else (request[0],)
+    network.transport(now, "p2", "G-P2", lengths, spi_done, types)
 
 
 class Motor:
     """M's frame exchange and command cutoff on a modeled 2.25 MHz SPI link."""
 
-    def __init__(self, gateway):
+    def __init__(self, gateway, trace_slot=None):
         self.g = gateway
         self.profile = gateway.host_m_profile()
         self.period = gateway.host_m_period()
@@ -239,8 +262,12 @@ class Motor:
         self.ready_at_sample = None
         self.ready_margins = []
         self.ready_since_ack = None
+        self.trace_slot = trace_slot
+        self.trace_read_start = None
 
     def transfer(self, now, kind, session, row, payload=b""):
+        if kind == READ and row == self.trace_slot:
+            self.trace_read_start = now
         frame = bytearray(64)
         struct.pack_into("<2sBBIQQII", frame, 0, b"MG", 2, kind, 64, session, row, self.profile, 2)
         frame[32:32 + len(payload)] = payload
@@ -320,10 +347,39 @@ class Motor:
             raise RuntimeError(f"Invalid M response for frame {kind}, row {row}: {frame.hex()}")
 
 
-def run(scenario, slots, seed, output_dir):
+def command_breakdown(motor, network, trace_slot):
+    if trace_slot is None or trace_slot >= len(motor.rows) or not network.scenario.rate_mbps:
+        return None
+    _, sample, duration, _, _ = motor.rows[trace_slot]
+    window_start, window_end = sample + M_SPI_US, motor.trace_read_start
+    events = []
+    payload = fixed = 0
+    for event in network.trace:
+        start, end = event["air_start_us"], event["air_end_us"]
+        overlap = max(0, min(window_end, end) - max(window_start, start))
+        if overlap == 0:
+            continue
+        # The model has one combined fixed cost per frame. Keep any boundary
+        # overlap explicit instead of assigning part of the cost to a component.
+        if overlap == end - start:
+            payload += event["payload_us"]
+            fixed += event["fixed_and_jitter_us"]
+        events.append({**event, "overlap_us": overlap})
+    occupied = sum(event["overlap_us"] for event in events)
+    return {
+        "slot": trace_slot, "sample_us": sample, "read_start_us": window_end,
+        "accepted_us": sample + duration, "motor_spi_us": 2 * M_SPI_US,
+        "radio_payload_us": payload, "radio_fixed_and_jitter_us": fixed,
+        "radio_partial_overlap_us": occupied - payload - fixed,
+        "outside_radio_and_motor_spi_us": duration - 2 * M_SPI_US - occupied,
+        "air_events": events,
+    }
+
+
+def run(scenario, slots, seed, output_dir, trace_slot=None):
     g, p1, p2 = load_firmware(output_dir)
-    motor = Motor(g)
-    network = Network(scenario, seed)
+    motor = Motor(g, trace_slot)
+    network = Network(scenario, seed, trace_slot)
     g.Gateway_Init()
     for peer in (p1, p2):
         peer.host_init()
@@ -364,7 +420,10 @@ def run(scenario, slots, seed, output_dir):
         "max_command_us": delays[-1] if delays else None,
         "radio_mbps": scenario.rate_mbps, "overhead_us": scenario.overhead_us,
         "jitter_us": scenario.jitter_us, "drop_link": scenario.drop_link, "links": network.links,
+        "suppress_peer_dummy": scenario.suppress_peer_dummy,
     }
+    if trace_slot is not None:
+        summary["command_breakdown"] = command_breakdown(motor, network, trace_slot)
     with (output_dir / f"{scenario.name}.csv").open("w", newline="", encoding="utf-8") as output:
         writer = csv.writer(output)
         writer.writerow(("slot", "sample_us", "command_us", "request_q32", "simulated_pwm"))
@@ -378,16 +437,21 @@ def main():
     parser.add_argument("--slots", type=int, default=4096)
     parser.add_argument("--seed", type=int, default=570)
     parser.add_argument("--output", type=Path, default=OUT)
+    parser.add_argument("--trace-slot", type=int, help="record a per-frame command timeline for this zero-based slot")
     parser.add_argument("--cases", nargs="+", metavar="CASE", help="select scenarios, plus the wired control")
     args = parser.parse_args()
     if not 1 <= args.slots <= 4096:
         parser.error("--slots must be between 1 and 4096")
+    if args.trace_slot is not None and not 0 <= args.trace_slot < args.slots:
+        parser.error("--trace-slot must select one of the planned slots")
     cases = [Scenario("wired"), Scenario("wifi-fast", 24, 200, 50),
              Scenario("wifi-1mbps", 1, 200, 50), Scenario("wifi-contention", 24, 750, 300)]
     cases += [Scenario(f"drop-{link.lower()}", 24, 200, 50, link) for link in LINKS]
     if args.cases:
         cases += [Scenario("wifi-6mbps", 6, 200, 50), Scenario("wifi-12mbps", 12, 200, 50),
-                  Scenario("wifi-24mbps-guarded", 24, 350, 100)]
+                  Scenario("wifi-24mbps-guarded", 24, 350, 100),
+                  Scenario("wifi-54mbps", 54, 200, 50), Scenario("wifi-24mbps-low-overhead", 24, 100, 50),
+                  Scenario("wifi-24mbps-no-dummy", 24, 200, 50, suppress_peer_dummy=True)]
         cases += [Scenario(f"retry-{link.lower()}", 24, 200, 50, link, 300) for link in LINKS]
         cases += [Scenario("retry-expired", 24, 200, 50, "G-P1", 9000)]
         unknown = set(args.cases) - {case.name for case in cases}
@@ -399,7 +463,7 @@ def main():
     build(args.cc, output_dir)
     summaries = []
     for case in cases:
-        summary, outputs = run(case, args.slots, args.seed, output_dir)
+        summary, outputs = run(case, args.slots, args.seed, output_dir, args.trace_slot)
         if case.name == "wired":
             reference = outputs
         summary["matches_wired_prefix"] = outputs == reference[:len(outputs)]
@@ -413,7 +477,7 @@ def main():
         raise SystemExit("A completed command or PWM differed from the wired control")
     for result in summaries:
         name = result["scenario"]
-        if name in {"wired", "wifi-fast"} and result["failure"]:
+        if name in {"wired", "wifi-fast", "wifi-54mbps", "wifi-24mbps-low-overhead", "wifi-24mbps-no-dummy"} and result["failure"]:
             raise SystemExit(f"Nominal check failed: {name}")
         if name.startswith("drop-") and (result["drops"] != 1 or result["failure"] != "command_deadline"):
             raise SystemExit(f"Unexpected loss handling: {name}")
