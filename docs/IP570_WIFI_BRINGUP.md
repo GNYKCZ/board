@@ -1,6 +1,6 @@
 # IP570 ESP32-S3 桥接接线与上电核对
 
-当前分支提供主机仿真和 P1–P2 可复用编解码。Keil 的 `Live52` 仍使用有线驱动，仓库中尚无 ESP-IDF 可刷写目标。下表是 STM32 作 SPI 主机、ESP32-S3 作 SPI 从机的候选分配。每块板各有一颗 ESP32-S3。需要两端硬件适配完成后再接线。
+当前分支提供主机仿真、P1–P2 可复用编解码，以及独立的 `WifiBridgeCheck` 本地 SPI 联调固件。Keil 的 `Live52` 仍使用有线驱动。STM32 联调 HEX 已用 ARM Compiler 5 构建，ESP32 本地 SPI 回显工程已提供，待用 ESP-IDF 构建。下表是联调固件使用的引脚，STM32 作 SPI 主机、ESP32-S3 作 SPI 从机。每块板各有一颗 ESP32-S3。
 
 ## 本地 SPI 候选引脚
 
@@ -16,7 +16,7 @@
 | GND | 本板 GND | 本板 GND | 本板 GND | 模块 GND | 本板共地 |
 
 - G 的 SPI1 `PA4–PA7`、`PB8 RESULT_READY` 和 DMA1 Ch2/3 继续给 M。G 本地 ESP32 可使用 SPI2、DMA1 Ch4/5，READY 用默认 PA8。P1 本地 SPI1 使用 Ch2/3 并保留 SWD。P2 本地 SPI2 使用 Ch4/5，切换后释放原 SPI1 板间通道。
-- **P2 当前 `Live52` 把 PA8 配为推挽输出，同时 SPI2 作为从机。** 接 ESP32 输出的 READY 前，必须先完成 P2 的主机方向和 PA8 输入改造，否则两端可能同时驱动 READY。接线前拆开对应的旧板间信号线。G、P1 的有线业务初始化也需要替换，各自原有设备和中断不能继续占用改用的接口。
+- **P2 的 `Live52` 把 PA8 配为推挽输出，同时 SPI2 作为从机。** `WifiBridgeCheck` 把 P2 的 PA8 配为输入、SPI2 配为主机，并跳过旧 P2 SPI1 初始化。使用 ESP32 READY 输出前先确认 P2 运行的是联调镜像，并拆开对应的旧板间信号线。G 保留了 G–M SPI1 驱动，联调期间不给 M 发布控制命令。
 - ESP32 候选 GPIO 没用 `GPIO0/3/45/46` 启动绑带、`GPIO19/20` USB 或 N16R8 的 `GPIO35–37` PSRAM 引脚。实际转接板丝印、引脚引出和上电电平仍需核对。CS 空闲高，READY 空闲低，SPI 使用 3.3 V 信号。裸模组另需按规格实现 EN、BOOT、烧录和电源，3.3 V 供电按乐鑫至少 500 mA 的指南设计。 [模组规格书](https://documentation.espressif.com/esp32-s3-wroom-1_wroom-1u_datasheet_en.pdf) · [ESP32-S3 供电指南](https://docs.espressif.com/projects/esp-hardware-design-guidelines/en/latest/esp32s3/schematic-checklist.html#power-supply)
 
 ## 初始化和接入顺序
@@ -24,6 +24,16 @@
 1. 上电时 ESP32 的 READY 输出保持低，STM32 配置 READY 为输入、CS 输出为高。配置 SPI 主从后先验证固定测试帧。ESP32 的收发缓冲使用 DMA 可访问的 4 字节对齐存储，每笔本地传输补齐到 4 字节倍数，应用层用有效长度校验。ESP32 预装收发描述符后才置 READY 高。 [ESP-IDF SPI 从机 DMA 约束](https://docs.espressif.com/projects/esp-idf/en/stable/esp32s3/api-reference/peripherals/spi_slave.html#restrictions-and-known-issues)
 2. Wi-Fi 启动后在同一 2.4 GHz 信道登记三对 ESP-NOW v2 加密对端，确认角色、MAC、信道和速率，再开放运行队列。用可信的四板启动握手绑定会话号。现有 `PeerRadio_Init` 只初始化 P1–P2 方向序号和会话过滤；配对、SPI DMA、本地 READY 和收发队列由设备应用实现。
 3. 运行中按会话、拍号、阶段检查数据。无线断开、任一端复位或会话不一致时撤回 READY，丢弃旧队列，再走新会话和板间握手。M 按原有的 9 ms 截止判定进入停机。实物验收先断开电机动力，测完成 4096 拍以及共同时间基准下的 20 ms 下拍就绪。
+
+## 本地 SPI 联调固件
+
+```powershell
+python -X utf8 tests/wifi_sim/build_bridge_probe.py
+```
+
+该命令执行寄存器模型并生成 `tests/Build/wifi_registers/{G,P1,P2}/*-WifiBridgeCheck.hex`。可用 `--host-only` 只跑寄存器测试。模型基于 STM32F103 的设备头文件，每角色模拟 4096 个往返回显、8192 笔 SPI DMA 事务，另查 READY 拒发、CS 建立、DMA 收尾、16 位计时回卷、SPI/DMA 故障与超时后的停止。对端回显及硬件标志由模型注入。
+
+ESP32 对端在 `Platform/WIFI/esp32_probe`。有 ESP-IDF 5.5 环境时用 `idf.py build` 构建。它用 READY 和 SPI DMA 将每个 64 字节请求在下一笔传输返回。用 SWD 观察 STM32 的 `g_bridge_probe_completed` 和 `g_bridge_probe_status`，完整通过时分别为 4096 和 2。这个联调目标用于验证本地物理接线和方向，实际三链路 ESP-NOW 的业务转发以及 G/P1/P2 的生产控制状态机仍需接入。
 
 ## 对现有仿真的解读
 
