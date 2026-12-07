@@ -25,7 +25,7 @@ python -X utf8 tests/wifi_sim/simulate.py
 | `wifi-contention` | 24 Mbit/s，每帧 750 µs 固定开销和 0–300 µs 抖动 |
 | `drop-*` | 依次在每条无线链路上丢弃实驱时段的第一笔事务并模拟等待结果 |
 
-无线场景串行占用统一信道，每个有效载荷按两次本地转发、MAC 等合并开销和载荷发送耗时建模。这里的开销为场景输入。P1/P2 的成对交换按两份空口载荷计时，事务结束时同时向两个协议参与方交付。SPI 仅用于读回的空字节不计入空口。丢失为单次故障注入，模型未实现应用层重发。
+无线场景串行占用统一信道，每个有效载荷按两次本地转发、MAC 等合并开销和载荷发送耗时建模。这里的开销为场景输入。P1/P2 的成对交换按两份空口载荷计时，事务结束时同时向两个协议参与方交付。SPI 仅用于读回的空字节不计入空口。`drop-*` 为单次故障注入，无重发。
 
 主机以 25 µs 推进时钟。固件计算在轮询内执行，Cortex-M3 的实际计算耗时、中断与 DMA 时序、ESP32 本地 SPI 桥、射频竞争与重传、报文加密及真实电机闭环均需另行测量或实现。命令时间只能用于比较所设场景。实际模块的空口速率和转发开销需要上台架采样，使用同一份有线记录做对照。
 
@@ -40,3 +40,21 @@ python -X utf8 tests/wifi_sim/simulate.py
 | `wifi-1mbps` | 1 | 8.178 / 8.178 ms | 第 2 拍到来时 G 尚未就绪 |
 | `wifi-contention` | 0 | — | 第 1 拍到达 9 ms 时仍未收到命令 |
 | `drop-*` | 各 0 | — | 三次独立注入均触发模拟 M 的命令截止 |
+
+## 失败诊断与恢复复测
+
+在 128 拍的无线对照中，首拍采样后传输 340247 字节，含阶段末的协议事务，平均约 2658 字节/拍。按 1 Mbit/s 计算，单靠载荷序列化就约需 21.3 ms/拍。该场景首个命令在 8.178 ms 到达，第二拍采样时 G 尚未就绪，报 405。在 24 Mbit/s、高开销场景里，首拍则因命令未赶上 9 ms 而终止。P1–P2 记录到的最大逻辑载荷为 747 字节，映射到单条 ESP-NOW 消息应使用支持 1470 字节的 v2.0。[Espressif ESP-NOW 文档](https://docs.espressif.com/projects/esp-idf/en/stable/esp32s3/api-reference/network/esp_now.html)
+
+```powershell
+python -X utf8 tests/wifi_sim/simulate.py --slots 128 --output tests/Build/wifi_recovery --cases wifi-fast wifi-1mbps wifi-contention wifi-6mbps wifi-12mbps wifi-24mbps-guarded drop-g-p1 drop-g-p2 drop-p1-p2 retry-g-p1 retry-g-p2 retry-p1-p2 retry-expired
+```
+
+| 调整场景 | 完成拍数 | 最大命令时间 |
+| --- | ---: | ---: |
+| 6 Mbit/s，200 µs 固定开销和 0–50 µs 抖动 | 128 | 4.303 ms |
+| 12 Mbit/s，同上 | 128 | 3.878 ms |
+| 24 Mbit/s，350 µs 固定开销和 0–100 µs 抖动 | 128 | 5.928 ms |
+| 24 Mbit/s，三条链路各自注入一次丢失并限时补发 | 各 128 | 3.953、4.153、4.178 ms |
+| 24 Mbit/s，补发等待超过命令期限 | 0 | M 在首拍触发命令截止 |
+
+`retry-*` 模拟发现丢包并等待 300 µs 后单次补发，按共享信道再排队。预计补发完成与 M 的 SPI 读回触及截止时，模型放弃补发。该试验使用确定性的单次故障，尚未验证真实 ESP32 的丢包检测、序号去重或连续丢包恢复。实机使用该策略前，应以台架测到的报文耗时、确认延迟、完整命令时间和下一拍准备余量为准。

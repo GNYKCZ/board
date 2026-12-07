@@ -27,7 +27,7 @@ HELLO, START, MEAS, READ, RESULT = 1, 2, 3, 4, 5
 PREPARED, APPLIED, ARMED, PREVIEW = 7, 8, 9, 10
 
 
-def build(cc):
+def build(cc, output_dir):
     compiler_dir = str(Path(cc).resolve().parent)
     os.environ["PATH"] = compiler_dir + os.pathsep + os.environ.get("PATH", "")
     common = [f"Common/{name}.c" for name in (
@@ -58,11 +58,11 @@ def build(cc):
         subprocess.run([cc, "-std=c99", "-O2", "-shared", "-Wall", "-Wextra",
                         "-Wno-unused-const-variable", "-Wno-unused-parameter",
                         *defines, *(f"-I{path}" for path in includes), *sources,
-                        "-o", str(OUT / f"{role}.dll")], cwd=ROOT, check=True)
+                        "-o", str(output_dir / f"{role}.dll")], cwd=ROOT, check=True)
 
 
-def load_firmware():
-    g, p1, p2 = [C.CDLL(str(OUT / f"{role}.dll")) for role in ("g", "p1", "p2")]
+def load_firmware(output_dir):
+    g, p1, p2 = [C.CDLL(str(output_dir / f"{role}.dll")) for role in ("g", "p1", "p2")]
     for lib in (g, p1, p2):
         lib.host_uart_tx_data.restype = C.c_void_p
         lib.host_uart_deliver.argtypes = [C.c_char_p, C.c_uint]
@@ -86,6 +86,7 @@ class Scenario:
     overhead_us: int = 0
     jitter_us: int = 0
     drop_link: str = ""
+    retry_wait_us: int = 0
 
 
 class Network:
@@ -97,36 +98,76 @@ class Network:
         self.available = 0
         self.sequence = 0
         self.dropped = 0
-        self.runtime = False
-        self.links = {name: {"frames": 0, "bytes": 0, "max_queue_us": 0} for name in LINKS}
+        self.retries = 0
+        self.retry_expired = 0
+        self.command_cutoff = None
+        self.links = {name: {"frames": 0, "bytes": 0, "max_queue_us": 0, "max_payload_bytes": 0} for name in LINKS}
+        self.startup_bytes = None
+
+    def sample(self, cutoff):
+        self.command_cutoff = cutoff
+        if self.startup_bytes is None:
+            self.startup_bytes = sum(link["bytes"] for link in self.links.values())
+
+    def at(self, time_us, callback):
+        self.sequence += 1
+        heapq.heappush(self.events, (time_us, self.sequence, callback))
+
+    def airtime(self, lengths):
+        return sum(math.ceil(length * 8 / self.scenario.rate_mbps)
+                   + self.scenario.overhead_us
+                   + self.random.randint(0, self.scenario.jitter_us) for length in lengths)
 
     def transport(self, now, lane, link, lengths, complete):
         counts = self.links[link]
         counts["frames"] += len(lengths)
         counts["bytes"] += sum(lengths)
+        counts["max_payload_bytes"] = max(counts["max_payload_bytes"], *lengths)
+        self.pending.add(lane)
+
+        def done(_now):
+            self.pending.remove(lane)
+            complete()
+
         if self.scenario.rate_mbps:
             start = max(self.available, now)
             counts["max_queue_us"] = max(counts["max_queue_us"], start - now)
-            finish = start + sum(math.ceil(length * 8 / self.scenario.rate_mbps)
-                                 + self.scenario.overhead_us
-                                 + self.random.randint(0, self.scenario.jitter_us) for length in lengths)
+            finish = start + self.airtime(lengths)
             self.available = finish
         else:
             finish = now + (20 * sum(lengths) if link == "G-P1" else math.ceil(max(lengths) * 8 / 2.25))
-        self.pending.add(lane)
-        if self.runtime and self.scenario.drop_link == link and not self.dropped:
-            # Hold the in-flight transaction until the simulated M rejects the slot.
-            # The model has no application-level retransmission.
-            self.dropped += 1
+        if self.command_cutoff is None or self.scenario.drop_link != link or self.dropped:
+            self.at(finish, done)
             return
-        self.sequence += 1
-        heapq.heappush(self.events, (finish, self.sequence, lane, complete))
+        self.dropped += 1
+        if not self.scenario.retry_wait_us:
+            return  # The original transaction stays pending until M times out.
+        cutoff = self.command_cutoff
+        ready = finish + self.scenario.retry_wait_us
+        if ready + M_SPI_US >= cutoff:
+            self.retry_expired += 1
+            return
+
+        def retry(now):
+            start = max(self.available, now)
+            end = start + self.airtime(lengths[:1])
+            finish_on_tick = math.ceil(end / TICK_US) * TICK_US
+            if finish_on_tick + M_SPI_US >= cutoff:
+                self.retry_expired += 1
+                return
+            self.available = end
+            self.retries += 1
+            counts["frames"] += 1
+            counts["bytes"] += lengths[0]
+            counts["max_queue_us"] = max(counts["max_queue_us"], start - now)
+            self.at(end, done)
+
+        self.at(ready, retry)
 
     def deliver(self, now):
         while self.events and self.events[0][0] <= now:
-            _, _, lane, complete = heapq.heappop(self.events)
-            self.pending.remove(lane)
-            complete()
+            _, _, callback = heapq.heappop(self.events)
+            callback(now)
 
 
 def route(g, p1, p2, network, now):
@@ -279,13 +320,14 @@ class Motor:
             raise RuntimeError(f"Invalid M response for frame {kind}, row {row}: {frame.hex()}")
 
 
-def run(scenario, slots, seed):
-    g, p1, p2 = load_firmware()
+def run(scenario, slots, seed, output_dir):
+    g, p1, p2 = load_firmware(output_dir)
     motor = Motor(g)
     network = Network(scenario, seed)
     g.Gateway_Init()
     for peer in (p1, p2):
         peer.host_init()
+    sampled_at = None
     for now in range(0, 15_000_000 + slots * motor.period, TICK_US):
         network.deliver(now)
         for _ in range(8):  # Software-only progress within one clock quantum.
@@ -295,7 +337,9 @@ def run(scenario, slots, seed):
             route(g, p1, p2, network, now)
         if motor.row < slots or motor.pending:
             motor.poll(now)
-            network.runtime = motor.sample is not None
+            if motor.sample != sampled_at:
+                sampled_at = motor.sample
+                network.sample(sampled_at + motor.deadline)
         if g.host_g_failed() or motor.failure:
             break
         if g.host_m_completed() == slots and (slots < 4096 or g.host_m_terminal()):
@@ -313,13 +357,15 @@ def run(scenario, slots, seed):
         "deadline_us": motor.deadline, "first_failed_slot": completed if failure and completed < slots else None,
         "failure": failure, "g_error": g.host_g_error(), "g_motor_error": g.host_m_error(),
         "terminal_confirmed": bool(g.host_m_terminal()), "drops": network.dropped,
+        "retries": network.retries, "retry_expired": network.retry_expired,
+        "payload_bytes_after_first_sample": sum(link["bytes"] for link in network.links.values()) - (network.startup_bytes or 0),
         "min_gateway_ready_margin_us": min(motor.ready_margins, default=None),
         "p99_command_us": delays[math.ceil(0.99 * len(delays)) - 1] if delays else None,
         "max_command_us": delays[-1] if delays else None,
         "radio_mbps": scenario.rate_mbps, "overhead_us": scenario.overhead_us,
         "jitter_us": scenario.jitter_us, "drop_link": scenario.drop_link, "links": network.links,
     }
-    with (OUT / f"{scenario.name}.csv").open("w", newline="", encoding="utf-8") as output:
+    with (output_dir / f"{scenario.name}.csv").open("w", newline="", encoding="utf-8") as output:
         writer = csv.writer(output)
         writer.writerow(("slot", "sample_us", "command_us", "request_q32", "simulated_pwm"))
         writer.writerows(motor.rows)
@@ -331,17 +377,29 @@ def main():
     parser.add_argument("--cc", default=os.environ.get("BOARD_HOST_CC") or shutil.which("gcc") or "D:/mingw64/bin/gcc.exe")
     parser.add_argument("--slots", type=int, default=4096)
     parser.add_argument("--seed", type=int, default=570)
+    parser.add_argument("--output", type=Path, default=OUT)
+    parser.add_argument("--cases", nargs="+", metavar="CASE", help="select scenarios, plus the wired control")
     args = parser.parse_args()
     if not 1 <= args.slots <= 4096:
         parser.error("--slots must be between 1 and 4096")
-    OUT.mkdir(parents=True, exist_ok=True)
-    build(args.cc)
     cases = [Scenario("wired"), Scenario("wifi-fast", 24, 200, 50),
              Scenario("wifi-1mbps", 1, 200, 50), Scenario("wifi-contention", 24, 750, 300)]
     cases += [Scenario(f"drop-{link.lower()}", 24, 200, 50, link) for link in LINKS]
+    if args.cases:
+        cases += [Scenario("wifi-6mbps", 6, 200, 50), Scenario("wifi-12mbps", 12, 200, 50),
+                  Scenario("wifi-24mbps-guarded", 24, 350, 100)]
+        cases += [Scenario(f"retry-{link.lower()}", 24, 200, 50, link, 300) for link in LINKS]
+        cases += [Scenario("retry-expired", 24, 200, 50, "G-P1", 9000)]
+        unknown = set(args.cases) - {case.name for case in cases}
+        if unknown:
+            parser.error(f"unknown scenarios: {', '.join(sorted(unknown))}")
+        cases = [case for case in cases if case.name == "wired" or case.name in args.cases]
+    output_dir = args.output.resolve()
+    output_dir.mkdir(parents=True, exist_ok=True)
+    build(args.cc, output_dir)
     summaries = []
     for case in cases:
-        summary, outputs = run(case, args.slots, args.seed)
+        summary, outputs = run(case, args.slots, args.seed, output_dir)
         if case.name == "wired":
             reference = outputs
         summary["matches_wired_prefix"] = outputs == reference[:len(outputs)]
@@ -349,16 +407,21 @@ def main():
         print(f"{case.name}: {summary['completed']}/{args.slots} completed, "
               f"P99/max {summary['p99_command_us']}/{summary['max_command_us']} us, "
               f"{summary['failure'] or 'ok'}", flush=True)
-    (OUT / "summary.json").write_text(json.dumps({"seed": args.seed, "tick_us": TICK_US,
+    (output_dir / "summary.json").write_text(json.dumps({"seed": args.seed, "tick_us": TICK_US,
                                                   "runs": summaries}, indent=2) + "\n", encoding="utf-8")
     if any(not run_summary["matches_wired_prefix"] for run_summary in summaries):
         raise SystemExit("A completed command or PWM differed from the wired control")
-    for result in summaries[:2]:
-        if result["failure"]:
-            raise SystemExit(f"Nominal check failed: {result['scenario']}")
-    for result in summaries[-3:]:
-        if result["drops"] != 1 or result["failure"] != "command_deadline":
-            raise SystemExit(f"Unexpected loss handling: {result['scenario']}")
+    for result in summaries:
+        name = result["scenario"]
+        if name in {"wired", "wifi-fast"} and result["failure"]:
+            raise SystemExit(f"Nominal check failed: {name}")
+        if name.startswith("drop-") and (result["drops"] != 1 or result["failure"] != "command_deadline"):
+            raise SystemExit(f"Unexpected loss handling: {name}")
+        if name.startswith("retry-") and name != "retry-expired":
+            if result["retries"] != 1 or result["failure"]:
+                raise SystemExit(f"Retry did not recover the injected loss: {name}")
+        if name == "retry-expired" and (result["retries"], result["retry_expired"], result["failure"]) != (0, 1, "command_deadline"):
+            raise SystemExit("An expired retry was not rejected")
 
 
 if __name__ == "__main__":
