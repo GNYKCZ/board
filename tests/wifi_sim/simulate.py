@@ -1,0 +1,365 @@
+"""Run the Live52 G/P1/P2 firmware against a simulated M and shared radio."""
+
+import argparse
+import csv
+import ctypes as C
+from dataclasses import dataclass
+import heapq
+import json
+import math
+import os
+from pathlib import Path
+import random
+import shutil
+import struct
+import subprocess
+import xml.etree.ElementTree as ET
+import zlib
+
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+OUT = ROOT / "tests/Build/wifi_sim"
+TICK_US = 25
+M_SPI_US = math.ceil(64 * 8 / 2.25)
+LINKS = ("G-P1", "G-P2", "P1-P2")
+HELLO, START, MEAS, READ, RESULT = 1, 2, 3, 4, 5
+PREPARED, APPLIED, ARMED, PREVIEW = 7, 8, 9, 10
+
+
+def build(cc):
+    compiler_dir = str(Path(cc).resolve().parent)
+    os.environ["PATH"] = compiler_dir + os.pathsep + os.environ.get("PATH", "")
+    common = [f"Common/{name}.c" for name in (
+        "field", "wire", "wire_identity", "secure_compute", "material_pool",
+        "round_runtime", "p2_client", "test_records", "wire_self_test",
+    )]
+    peers = common + ["Platform/peer_service.c", "Gateway/PROTOCOL/p1_link.c",
+                      "Gateway/PROTOCOL/session_wire.c", "tests/wifi_sim/peer_io.c"]
+    gateway = [f"Gateway/{path}.c" for path in (
+        "APP/gateway", "APP/session", "APP/control_round", "MATERIAL/dealer",
+        "MATERIAL/field", "MATERIAL/refill", "PROTOCOL/wire", "PROTOCOL/wire_identity",
+        "PROTOCOL/wire_self_test", "PROTOCOL/p1_link", "PROTOCOL/session_wire",
+        "PROTOCOL/hardware_links", "TEST/three_board_test", "DIAGNOSTICS/records",
+        "MOTOR/motor_test", "MOTOR/dz_trim",
+    )] + ["motor/REMOTE/motor_wire.c", "tests/wifi_sim/gateway_io.c", "tests/wifi_sim/motor_io.c"]
+
+    for role, project, sources, extra in (
+        ("g", "Gateway/G.uvprojx", gateway, []),
+        ("p1", "P1/P1.uvprojx", peers, ["Common", "Platform", "Gateway/PROTOCOL", "Gateway/HARDWARE/USART2_P1"]),
+        ("p2", "P2/P2.uvprojx", peers, ["Common", "Platform", "Gateway/PROTOCOL", "Gateway/HARDWARE/USART2_P1"]),
+    ):
+        project = ROOT / project
+        target = next(t for t in ET.parse(project).iter("Target") if t.findtext("TargetName") == "Live52")
+        controls = target.find("TargetOption/TargetArmAds/Cads/VariousControls")
+        defines = [f"-D{item}" for item in controls.findtext("Define").split(",")]
+        includes = [HERE, *(ROOT / path for path in extra)]
+        includes += [project.parent / item.replace("\\", "/") for item in controls.findtext("IncludePath").split(";") if item]
+        subprocess.run([cc, "-std=c99", "-O2", "-shared", "-Wall", "-Wextra",
+                        "-Wno-unused-const-variable", "-Wno-unused-parameter",
+                        *defines, *(f"-I{path}" for path in includes), *sources,
+                        "-o", str(OUT / f"{role}.dll")], cwd=ROOT, check=True)
+
+
+def load_firmware():
+    g, p1, p2 = [C.CDLL(str(OUT / f"{role}.dll")) for role in ("g", "p1", "p2")]
+    for lib in (g, p1, p2):
+        lib.host_uart_tx_data.restype = C.c_void_p
+        lib.host_uart_deliver.argtypes = [C.c_char_p, C.c_uint]
+        lib.host_poll.argtypes = [C.c_uint32]
+    for lib in (p1, p2):
+        lib.host_peer_data.restype = lib.host_spi_tx_data.restype = C.c_void_p
+        lib.host_peer_deliver.argtypes = lib.host_spi_deliver.argtypes = [C.c_char_p, C.c_uint]
+    g.host_spi_tx_data.restype = C.c_void_p
+    g.host_spi_complete.argtypes = [C.c_char_p, C.c_uint]
+    g.host_m_cs_begin.argtypes = [C.c_void_p]
+    g.host_m_cs_end.argtypes = [C.c_char_p]
+    g.MrDrivePwm.argtypes = [C.c_int64, C.c_uint32]
+    g.MrDrivePwm.restype = C.c_int32
+    return g, p1, p2
+
+
+@dataclass(frozen=True)
+class Scenario:
+    name: str
+    rate_mbps: int = 0  # Zero selects the original independent wired links.
+    overhead_us: int = 0
+    jitter_us: int = 0
+    drop_link: str = ""
+
+
+class Network:
+    def __init__(self, scenario, seed):
+        self.scenario = scenario
+        self.random = random.Random(seed)
+        self.events = []
+        self.pending = set()
+        self.available = 0
+        self.sequence = 0
+        self.dropped = 0
+        self.runtime = False
+        self.links = {name: {"frames": 0, "bytes": 0, "max_queue_us": 0} for name in LINKS}
+
+    def transport(self, now, lane, link, lengths, complete):
+        counts = self.links[link]
+        counts["frames"] += len(lengths)
+        counts["bytes"] += sum(lengths)
+        if self.scenario.rate_mbps:
+            start = max(self.available, now)
+            counts["max_queue_us"] = max(counts["max_queue_us"], start - now)
+            finish = start + sum(math.ceil(length * 8 / self.scenario.rate_mbps)
+                                 + self.scenario.overhead_us
+                                 + self.random.randint(0, self.scenario.jitter_us) for length in lengths)
+            self.available = finish
+        else:
+            finish = now + (20 * sum(lengths) if link == "G-P1" else math.ceil(max(lengths) * 8 / 2.25))
+        self.pending.add(lane)
+        if self.runtime and self.scenario.drop_link == link and not self.dropped:
+            # Hold the in-flight transaction until the simulated M rejects the slot.
+            # The model has no application-level retransmission.
+            self.dropped += 1
+            return
+        self.sequence += 1
+        heapq.heappush(self.events, (finish, self.sequence, lane, complete))
+
+    def deliver(self, now):
+        while self.events and self.events[0][0] <= now:
+            _, _, lane, complete = heapq.heappop(self.events)
+            self.pending.remove(lane)
+            complete()
+
+
+def route(g, p1, p2, network, now):
+    # The host adapters expose armed buffers. The radio model does not carry
+    # SPI clocking/dummy bytes, and exchanges at most one operation per lane.
+    if "peer" not in network.pending and (length := p1.host_peer_length()) and p2.host_peer_length() == length:
+        raw1 = C.string_at(p1.host_peer_data(), length)
+        raw2 = C.string_at(p2.host_peer_data(), length)
+
+        def peer_done(data1=raw1, data2=raw2):
+            p1.host_peer_deliver(data2, len(data2))
+            p2.host_peer_deliver(data1, len(data1))
+
+        network.transport(now, "peer", "P1-P2", (length, length), peer_done)
+
+    for lane, src, dst in (("g-tx", g, p1), ("p1-tx", p1, g)):
+        if lane not in network.pending and (length := src.host_uart_tx_length()) and dst.host_uart_rx_length() == length:
+            frame = C.string_at(src.host_uart_tx_data(), length)
+
+            def uart_done(sender=src, receiver=dst, data=frame):
+                receiver.host_uart_deliver(data, len(data))
+                sender.host_uart_tx_done()
+
+            network.transport(now, lane, "G-P1", (length,), uart_done)
+
+    if "p2" in network.pending or not (length := g.host_spi_length()) or not p2.host_spi_ready():
+        return
+    request = C.string_at(g.host_spi_tx_data(), length)
+    if p2.host_spi_transmitting():
+        if request != bytes(length) or p2.host_spi_tx_length() != length:
+            raise RuntimeError("G asked to write while P2 had an explicit response")
+        reply = C.string_at(p2.host_spi_tx_data(), length)
+
+        def spi_done():
+            g.host_spi_complete(reply, length)
+            p2.host_spi_tx_done(length)
+
+        lengths = (length,)
+    else:
+        if not request[0]:
+            raise RuntimeError("G asked to read while P2 was listening")
+        boot_bytes = g.host_boot_bytes()
+        reply = C.string_at(p2.host_spi_tx_data(), min(length, boot_bytes)).ljust(length, b"\0")
+
+        def spi_done():
+            p2.host_spi_deliver(request, length)
+            g.host_spi_complete(reply, length)
+
+        lengths = (length, length) if length == boot_bytes else (length,)
+    network.transport(now, "p2", "G-P2", lengths, spi_done)
+
+
+class Motor:
+    """M's frame exchange and command cutoff on a modeled 2.25 MHz SPI link."""
+
+    def __init__(self, gateway):
+        self.g = gateway
+        self.profile = gateway.host_m_profile()
+        self.period = gateway.host_m_period()
+        self.deadline = gateway.host_m_deadline()
+        self.apply = gateway.host_m_apply()
+        self.row = self.previews = self.session = self.offered = 0
+        self.pending = self.sample = None
+        self.next_sample = self.next_hello = self.next_preview = 0
+        self.armed = self.signed_preview = False
+        self.phase = "startup"
+        self.failure = None
+        self.rows = []
+        self.ready_at_sample = None
+        self.ready_margins = []
+        self.ready_since_ack = None
+
+    def transfer(self, now, kind, session, row, payload=b""):
+        frame = bytearray(64)
+        struct.pack_into("<2sBBIQQII", frame, 0, b"MG", 2, kind, 64, session, row, self.profile, 2)
+        frame[32:32 + len(payload)] = payload
+        struct.pack_into("<I", frame, 60, zlib.crc32(frame[:60]))
+        reply = C.create_string_buffer(64)
+        self.g.host_m_cs_begin(reply)
+        self.pending = (now + M_SPI_US, kind, bytes(frame), reply.raw)
+
+    def poll(self, now):
+        if self.phase == "sample" and self.row and self.ready_since_ack is None and self.g.host_g_ready():
+            self.ready_since_ack = now
+        if self.pending:
+            finish, kind, frame, reply = self.pending
+            if now < finish:
+                return
+            self.pending = None
+            self.g.host_m_cs_end(frame)
+            if kind == HELLO and reply[3] in (PREPARED, ARMED) and int.from_bytes(reply[32:40], "little") == 1:
+                self.offered = int.from_bytes(reply[8:16], "little")
+                self.armed = reply[3] == ARMED
+            elif kind == HELLO and reply[3] == START:
+                self.session = int.from_bytes(reply[8:16], "little")
+                self.validate(reply, START, 0)
+                if self.session != self.offered or not self.signed_preview or int.from_bytes(reply[40:44], "little") != self.previews:
+                    raise RuntimeError("START did not match M's latest preview")
+                self.next_sample = max(self.next_preview, now)
+                self.phase = "sample"
+            elif kind == READ:
+                self.validate(reply, RESULT, self.row)
+                if finish - self.sample >= self.deadline:
+                    self.failure = "command_deadline"
+                    return
+                self.command_at = finish
+                self.request = int.from_bytes(reply[32:40], "little", signed=True)
+                self.phase = "apply"
+            elif kind == APPLIED:
+                self.row += 1
+                self.phase = "sample"
+
+        if self.phase == "startup":
+            if self.offered and not self.signed_preview and now >= self.next_preview:
+                self.previews += 1
+                self.next_preview = now + self.period
+                self.signed_preview = self.armed and bool(self.g.MotorTest_KeyReady())
+                self.transfer(now, PREVIEW, self.offered, self.previews,
+                              struct.pack("<4iIII", 14, -28, 0, 0, 0, self.signed_preview, 0))
+            elif now >= self.next_hello:
+                self.next_hello = now + (1000 if self.signed_preview else 5000)
+                self.transfer(now, HELLO, 0, 0, struct.pack("<QIIQI", 1, 0, 0, self.offered, 2 if self.armed else 0))
+        elif self.phase == "sample" and now >= self.next_sample:
+            self.sample = now
+            self.ready_at_sample = bool(self.g.host_g_ready())
+            if self.row and self.ready_at_sample:
+                self.ready_margins.append(self.next_sample - self.ready_since_ack)
+            self.ready_since_ack = None
+            self.next_sample += self.period
+            position = ((self.row * 3) % 121) - 60
+            angle = ((self.row * 7) % 81) - 40
+            self.transfer(now, MEAS, self.session, self.row, struct.pack("<iiI", position, angle, now & 65535))
+            self.phase = "result"
+        elif self.phase == "result":
+            age = now - self.sample
+            if age >= self.deadline:
+                self.failure = "command_deadline"
+            elif age + M_SPI_US < self.deadline and self.g.host_m_ready():
+                self.transfer(now, READ, self.session, self.row)
+        elif self.phase == "apply" and now >= self.sample + self.apply:
+            pwm = self.g.MrDrivePwm(self.request, 12000)
+            self.rows.append([self.row, self.sample, self.command_at - self.sample, self.request, pwm])
+            self.transfer(now, APPLIED, self.session, self.row, struct.pack(
+                "<qIiII", self.request, now & 65535, pwm, 12000, self.command_at & 65535,
+            ))
+
+    def validate(self, frame, kind, row):
+        expected = (b"MG", 2, kind, 64, self.session, row, self.profile, 2)
+        if struct.unpack_from("<2sBBIQQII", frame) != expected or zlib.crc32(frame[:60]) != struct.unpack_from("<I", frame, 60)[0]:
+            raise RuntimeError(f"Invalid M response for frame {kind}, row {row}: {frame.hex()}")
+
+
+def run(scenario, slots, seed):
+    g, p1, p2 = load_firmware()
+    motor = Motor(g)
+    network = Network(scenario, seed)
+    g.Gateway_Init()
+    for peer in (p1, p2):
+        peer.host_init()
+    for now in range(0, 15_000_000 + slots * motor.period, TICK_US):
+        network.deliver(now)
+        for _ in range(8):  # Software-only progress within one clock quantum.
+            g.host_poll(now)
+            for peer in (p1, p2):
+                peer.host_poll(now)
+            route(g, p1, p2, network, now)
+        if motor.row < slots or motor.pending:
+            motor.poll(now)
+            network.runtime = motor.sample is not None
+        if g.host_g_failed() or motor.failure:
+            break
+        if g.host_m_completed() == slots and (slots < 4096 or g.host_m_terminal()):
+            break
+    completed = g.host_m_completed()
+    failure = motor.failure
+    if g.host_g_failed():
+        failure = "gateway_not_ready_at_sample" if g.host_g_error() == 405 and motor.ready_at_sample is False else f"gateway_error_{g.host_g_error()}"
+    if failure is None and (completed != slots or (slots == 4096 and not g.host_m_terminal())):
+        failure = "simulation_timeout"
+
+    delays = sorted(row[2] for row in motor.rows)
+    summary = {
+        "scenario": scenario.name, "slots": slots, "completed": completed,
+        "deadline_us": motor.deadline, "first_failed_slot": completed if failure and completed < slots else None,
+        "failure": failure, "g_error": g.host_g_error(), "g_motor_error": g.host_m_error(),
+        "terminal_confirmed": bool(g.host_m_terminal()), "drops": network.dropped,
+        "min_gateway_ready_margin_us": min(motor.ready_margins, default=None),
+        "p99_command_us": delays[math.ceil(0.99 * len(delays)) - 1] if delays else None,
+        "max_command_us": delays[-1] if delays else None,
+        "radio_mbps": scenario.rate_mbps, "overhead_us": scenario.overhead_us,
+        "jitter_us": scenario.jitter_us, "drop_link": scenario.drop_link, "links": network.links,
+    }
+    with (OUT / f"{scenario.name}.csv").open("w", newline="", encoding="utf-8") as output:
+        writer = csv.writer(output)
+        writer.writerow(("slot", "sample_us", "command_us", "request_q32", "simulated_pwm"))
+        writer.writerows(motor.rows)
+    return summary, [(row[3], row[4]) for row in motor.rows]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--cc", default=os.environ.get("BOARD_HOST_CC") or shutil.which("gcc") or "D:/mingw64/bin/gcc.exe")
+    parser.add_argument("--slots", type=int, default=4096)
+    parser.add_argument("--seed", type=int, default=570)
+    args = parser.parse_args()
+    if not 1 <= args.slots <= 4096:
+        parser.error("--slots must be between 1 and 4096")
+    OUT.mkdir(parents=True, exist_ok=True)
+    build(args.cc)
+    cases = [Scenario("wired"), Scenario("wifi-fast", 24, 200, 50),
+             Scenario("wifi-1mbps", 1, 200, 50), Scenario("wifi-contention", 24, 750, 300)]
+    cases += [Scenario(f"drop-{link.lower()}", 24, 200, 50, link) for link in LINKS]
+    summaries = []
+    for case in cases:
+        summary, outputs = run(case, args.slots, args.seed)
+        if case.name == "wired":
+            reference = outputs
+        summary["matches_wired_prefix"] = outputs == reference[:len(outputs)]
+        summaries.append(summary)
+        print(f"{case.name}: {summary['completed']}/{args.slots} completed, "
+              f"P99/max {summary['p99_command_us']}/{summary['max_command_us']} us, "
+              f"{summary['failure'] or 'ok'}", flush=True)
+    (OUT / "summary.json").write_text(json.dumps({"seed": args.seed, "tick_us": TICK_US,
+                                                  "runs": summaries}, indent=2) + "\n", encoding="utf-8")
+    if any(not run_summary["matches_wired_prefix"] for run_summary in summaries):
+        raise SystemExit("A completed command or PWM differed from the wired control")
+    for result in summaries[:2]:
+        if result["failure"]:
+            raise SystemExit(f"Nominal check failed: {result['scenario']}")
+    for result in summaries[-3:]:
+        if result["drops"] != 1 or result["failure"] != "command_deadline":
+            raise SystemExit(f"Unexpected loss handling: {result['scenario']}")
+
+
+if __name__ == "__main__":
+    main()
