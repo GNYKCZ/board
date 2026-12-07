@@ -90,6 +90,8 @@ class Scenario:
     suppress_peer_dummy: bool = False
     wifi_links: tuple[str, ...] = LINKS
     peer_bridge: bool = False
+    local_spi_hz: int = 0
+    local_spi_setup_us: int = 0
 
 
 class PeerRadioReceiver(C.Structure):
@@ -189,6 +191,12 @@ class Network:
                    + self.scenario.overhead_us
                    + self.random.randint(0, self.scenario.jitter_us) for length in lengths)
 
+    def local_spi_time(self, lengths):
+        if not self.scenario.local_spi_hz:
+            return 0
+        dma_bytes = (max(lengths) + 3) & ~3
+        return math.ceil(dma_bytes * 8_000_000 / self.scenario.local_spi_hz) + self.scenario.local_spi_setup_us
+
     def transport(self, now, lane, link, lengths, complete, frame_types):
         counts = self.links[link]
         counts["frames"] += len(lengths)
@@ -200,18 +208,22 @@ class Network:
             self.pending.remove(lane)
             complete()
 
+        local_us = 0
         if self.scenario.rate_mbps and link in self.scenario.wifi_links:
-            start = max(self.available, now)
-            counts["max_queue_us"] = max(counts["max_queue_us"], start - now)
-            finish = start + self.airtime(lengths)
-            self.available = finish
+            local_us = self.local_spi_time(lengths)
+            start = max(self.available, now + local_us)
+            counts["max_queue_us"] = max(counts["max_queue_us"], start - now - local_us)
+            air_end = start + self.airtime(lengths)
+            self.available = air_end
+            finish = air_end + local_us
             if self.trace_slot is not None and self.slot in (self.trace_slot - 1, self.trace_slot):
                 payload_us = sum(math.ceil(length * 8 / self.scenario.rate_mbps) for length in lengths)
                 self.trace.append({
                     "link": link, "types": [f"0x{tag:02x}" for tag in frame_types],
                     "bytes": sum(lengths), "frames": len(lengths), "queued_us": now,
-                    "air_start_us": start, "air_end_us": finish,
-                    "payload_us": payload_us, "fixed_and_jitter_us": finish - start - payload_us,
+                    "air_start_us": start, "air_end_us": air_end,
+                    "payload_us": payload_us, "fixed_and_jitter_us": air_end - start - payload_us,
+                    "local_spi_us_each_end": local_us,
                 })
         else:
             finish = now + (20 * sum(lengths) if link == "G-P1" else math.ceil(max(lengths) * 8 / 2.25))
@@ -236,7 +248,8 @@ class Network:
         def retry(now):
             start = max(self.available, now)
             end = start + self.airtime(lengths[:1])
-            finish_on_tick = math.ceil(end / TICK_US) * TICK_US
+            delivery = end + local_us
+            finish_on_tick = math.ceil(delivery / TICK_US) * TICK_US
             if not fits(now, finish_on_tick - now + M_SPI_US):
                 self.retry_expired += 1
                 return
@@ -245,7 +258,7 @@ class Network:
             counts["frames"] += 1
             counts["bytes"] += lengths[0]
             counts["max_queue_us"] = max(counts["max_queue_us"], start - now)
-            self.at(end, done)
+            self.at(delivery, done)
 
         self.at(ready, retry)
 
@@ -505,6 +518,8 @@ def run(scenario, slots, seed, output_dir, trace_slot=None):
         "jitter_us": scenario.jitter_us, "drop_link": scenario.drop_link, "links": network.links,
         "suppress_peer_dummy": scenario.suppress_peer_dummy,
         "peer_bridge_duplicates_filtered": bridge.duplicates if bridge else 0,
+        "local_spi_hz": scenario.local_spi_hz,
+        "local_spi_setup_us": scenario.local_spi_setup_us,
         "wifi_links": scenario.wifi_links if scenario.rate_mbps else (),
     }
     if trace_slot is not None:
@@ -546,6 +561,8 @@ def main():
         cases += [Scenario("wifi-peer-bridge", 24, 200, 50, suppress_peer_dummy=True, peer_bridge=True),
                   Scenario("retry-peer-bridge", 24, 200, 50, "P1-P2", 300, suppress_peer_dummy=True, peer_bridge=True),
                   Scenario("retry-peer-bridge-expired", 24, 200, 50, "P1-P2", 9000, suppress_peer_dummy=True, peer_bridge=True)]
+        cases += [Scenario(f"wifi-local-spi-{hz}", 24, 200, 50, suppress_peer_dummy=True, peer_bridge=True,
+                           local_spi_hz=hz, local_spi_setup_us=50) for hz in (2250000, 4500000, 9000000)]
         unknown = set(args.cases) - {case.name for case in cases}
         if unknown:
             parser.error(f"unknown scenarios: {', '.join(sorted(unknown))}")
