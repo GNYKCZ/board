@@ -123,6 +123,9 @@ esp_err_t esp_wifi_get_mac(int, uint8_t *out) { memcpy(out, current->mac.data(),
 esp_err_t esp_wifi_set_ps(int) { return ESP_OK; }
 esp_err_t esp_wifi_set_channel(uint8_t channel, int) { current->channel = channel; return ESP_OK; }
 esp_err_t esp_now_init() { return ESP_OK; }
+esp_err_t esp_now_set_peer_rate_config(const uint8_t *mac,esp_now_rate_config_t *cfg) {
+    return current->peers.count(macOf(mac)) && cfg->phymode==WIFI_PHY_MODE_11G && cfg->rate==WIFI_PHY_RATE_24M ? ESP_OK : -1;
+}
 esp_err_t esp_now_deinit() { return ESP_OK; }
 esp_err_t esp_now_set_pmk(const uint8_t *) { return ESP_OK; }
 esp_err_t esp_now_register_recv_cb(Receive callback) { current->callback = callback; return ESP_OK; }
@@ -185,7 +188,7 @@ static void arrive(const Packet &packet, bool authenticate = true) {
             memcmp(txPeer.lmk, rxPeer.lmk, ESP_NOW_KEY_LEN) != 0) return;
     }
     current = &receiver;
-    esp_now_recv_info_t info = {sender.mac.data()};
+    esp_now_recv_info_t info = {sender.mac.data(),receiver.mac.data()};
     receiver.callback(&info, packet.bytes.data(), static_cast<int>(packet.bytes.size()));
 }
 
@@ -356,6 +359,49 @@ static void checkBurst() {
         }
     }
     puts("Queue wake, 4 copied index bytes, concurrent burst, 33 counted drops and recovery passed");
+}
+
+bool SpiG(uint8_t*,const uint8_t*,size_t);
+bool SpiP1(uint8_t*,const uint8_t*,size_t);
+bool SpiP2(uint8_t*,const uint8_t*,size_t);
+extern "C" void bench_begin() {
+    setupNodes();
+}
+extern "C" void bench_launch(unsigned i) {
+    command(i,"bridge 1234abcd");
+    assert(nodes[i].console.find("rate=24M fault=0")!=std::string::npos);
+}
+extern "C" void bench_poll(uint32_t now) {
+    clockUs=now;
+    for (unsigned i=0;i<3;++i) tick(i);
+}
+extern "C" void bench_spi(unsigned i,uint8_t *tx,const uint8_t *rx) {
+    current=&nodes[i];
+    auto fn=i==0?SpiG:i==1?SpiP1:SpiP2;
+    if (!fn(tx,rx,512)) memset(tx,0,64); // waiting in the initial echo diagnostic
+}
+extern "C" int bench_take(uint8_t *out) {
+    if (outgoing.empty()) return 0;
+    auto p=takePacket();
+    out[0]=p.source; out[1]=p.target;
+    memcpy(out+2,p.bytes.data(),p.bytes.size());
+    return static_cast<int>(p.bytes.size()+2);
+}
+extern "C" void bench_arrive(const uint8_t *p,unsigned n) {
+    arrive({p[0],p[1],Bytes(p+2,p+n)});
+}
+extern "C" const char *bench_status(unsigned i) {
+    nodes[i].console.clear(); command(i,"status"); return nodes[i].console.c_str();
+}
+extern "C" const char *bench_command(unsigned i,const char *line) {
+    nodes[i].console.clear();
+    command(i,line);
+    for (unsigned step=0;step<6;++step) {
+        clockUs+=50;
+        while (!outgoing.empty()) arrive(takePacket());
+        bench_poll(clockUs);
+    }
+    return nodes[i].console.c_str();
 }
 
 int main() {

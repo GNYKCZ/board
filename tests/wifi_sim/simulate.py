@@ -27,7 +27,7 @@ HELLO, START, MEAS, READ, RESULT = 1, 2, 3, 4, 5
 PREPARED, APPLIED, ARMED, PREVIEW = 7, 8, 9, 10
 
 
-def build(cc, output_dir):
+def build(cc, output_dir, bench=False):
     compiler_dir = str(Path(cc).resolve().parent)
     os.environ["PATH"] = compiler_dir + os.pathsep + os.environ.get("PATH", "")
     common = [f"Common/{name}.c" for name in (
@@ -53,6 +53,10 @@ def build(cc, output_dir):
         target = next(t for t in ET.parse(project).iter("Target") if t.findtext("TargetName") == "Live52")
         controls = target.find("TargetOption/TargetArmAds/Cads/VariousControls")
         defines = [f"-D{item}" for item in controls.findtext("Define").split(",")]
+        if bench:
+            sources = [s for s in sources if s not in ("tests/wifi_sim/gateway_io.c", "tests/wifi_sim/peer_io.c")]
+            sources += ["Platform/WIFI/bench_io.c", "tests/wifi_sim/bench_host.c"]
+            defines += [f"-DWIFI_ROLE={('g','p1','p2').index(role)}", "-IPlatform/WIFI"]
         includes = [HERE, *(ROOT / path for path in extra)]
         includes += [project.parent / item.replace("\\", "/") for item in controls.findtext("IncludePath").split(";") if item]
         subprocess.run([cc, "-std=c99", "-O2", "-shared", "-Wall", "-Wextra",
@@ -431,7 +435,8 @@ class Motor:
                 self.transfer(now, READ, self.session, self.row)
         elif self.phase == "apply" and now >= self.sample + self.apply:
             pwm = self.g.MrDrivePwm(self.request, 12000)
-            self.rows.append([self.row, self.sample, self.command_at - self.sample, self.request, pwm])
+            self.rows.append([self.row, self.sample, self.command_at - self.sample, self.request, pwm,
+                              now - self.sample])
             self.transfer(now, APPLIED, self.session, self.row, struct.pack(
                 "<qIiII", self.request, now & 65535, pwm, 12000, self.command_at & 65535,
             ))
@@ -445,7 +450,7 @@ class Motor:
 def command_breakdown(motor, network, trace_slot):
     if trace_slot is None or trace_slot >= len(motor.rows) or not network.scenario.rate_mbps:
         return None
-    _, sample, duration, _, _ = motor.rows[trace_slot]
+    sample, duration = motor.rows[trace_slot][1:3]
     window_start, window_end = sample + M_SPI_US, motor.trace_read_start
     events = []
     payload = fixed = 0
@@ -514,6 +519,9 @@ def run(scenario, slots, seed, output_dir, trace_slot=None):
         "min_gateway_ready_margin_us": min(motor.ready_margins, default=None),
         "p99_command_us": delays[math.ceil(0.99 * len(delays)) - 1] if delays else None,
         "max_command_us": delays[-1] if delays else None,
+        "min_command_margin_us": motor.deadline - delays[-1] if delays else None,
+        "period_us": motor.period, "scheduled_apply_us": motor.apply,
+        "max_apply_error_us": max((abs(row[5] - motor.apply) for row in motor.rows), default=None),
         "radio_mbps": scenario.rate_mbps, "overhead_us": scenario.overhead_us,
         "jitter_us": scenario.jitter_us, "drop_link": scenario.drop_link, "links": network.links,
         "suppress_peer_dummy": scenario.suppress_peer_dummy,
@@ -526,9 +534,9 @@ def run(scenario, slots, seed, output_dir, trace_slot=None):
         summary["command_breakdown"] = command_breakdown(motor, network, trace_slot)
     with (output_dir / f"{scenario.name}.csv").open("w", newline="", encoding="utf-8") as output:
         writer = csv.writer(output)
-        writer.writerow(("slot", "sample_us", "command_us", "request_q32", "simulated_pwm"))
+        writer.writerow(("slot", "sample_us", "command_us", "request_q32", "simulated_pwm", "apply_age_us"))
         writer.writerows(motor.rows)
-    return summary, [(row[3], row[4]) for row in motor.rows]
+    return summary, [(row[3], row[4], row[5]) for row in motor.rows]
 
 
 def main():
@@ -563,6 +571,11 @@ def main():
                   Scenario("retry-peer-bridge-expired", 24, 200, 50, "P1-P2", 9000, suppress_peer_dummy=True, peer_bridge=True)]
         cases += [Scenario(f"wifi-local-spi-{hz}", 24, 200, 50, suppress_peer_dummy=True, peer_bridge=True,
                            local_spi_hz=hz, local_spi_setup_us=50) for hz in (2250000, 4500000, 9000000)]
+        cases += [Scenario(f"wifi-rate-{rate}-spi-{hz}", rate, 200, 50, suppress_peer_dummy=True,
+                           peer_bridge=True, local_spi_hz=hz, local_spi_setup_us=50)
+                  for rate in (1, 6, 12, 54) for hz in (4500000, 9000000)]
+        cases += [Scenario("wifi-busy-spi-9000000", 24, 750, 300, suppress_peer_dummy=True,
+                           peer_bridge=True, local_spi_hz=9000000, local_spi_setup_us=50)]
         unknown = set(args.cases) - {case.name for case in cases}
         if unknown:
             parser.error(f"unknown scenarios: {', '.join(sorted(unknown))}")
@@ -583,7 +596,7 @@ def main():
     (output_dir / "summary.json").write_text(json.dumps({"seed": args.seed, "tick_us": TICK_US,
                                                   "runs": summaries}, indent=2) + "\n", encoding="utf-8")
     if any(not run_summary["matches_wired_prefix"] for run_summary in summaries):
-        raise SystemExit("A completed command or PWM differed from the wired control")
+        raise SystemExit("A completed command, PWM or application offset differed from the wired control")
     for result in summaries:
         name = result["scenario"]
         if name in {"wired", "wifi-fast", "wifi-54mbps", "wifi-24mbps-low-overhead", "wifi-24mbps-no-dummy",

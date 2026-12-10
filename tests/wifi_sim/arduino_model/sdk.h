@@ -27,7 +27,10 @@ struct esp_now_peer_info_t {
     int ifidx;
     bool encrypt;
 };
-struct esp_now_recv_info_t { const uint8_t *src_addr; };
+struct esp_now_recv_info_t { const uint8_t *src_addr,*des_addr; };
+enum { WIFI_PHY_MODE_11G=2, WIFI_PHY_RATE_24M=9 };
+struct esp_now_rate_config_t { int phymode,rate; };
+esp_err_t esp_now_set_peer_rate_config(const uint8_t *,esp_now_rate_config_t *);
 using Receive = void (*)(const esp_now_recv_info_t *, const uint8_t *, int);
 
 struct SerialModel {

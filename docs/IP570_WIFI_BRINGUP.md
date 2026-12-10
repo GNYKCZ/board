@@ -2,6 +2,8 @@
 
 当前分支提供主机仿真、P1–P2 可复用编解码，以及独立的 `WifiBridgeCheck` 本地 SPI 联调固件。Keil 的 `Live52` 仍使用有线驱动。STM32 联调 HEX 已用 ARM Compiler 5 构建，ESP32 可使用 [Arduino 共用联调工程](../ESP32/README.md)。下表是联调固件使用的引脚，STM32 作 SPI 主机、ESP32-S3 作 SPI 从机。每块板各有一颗 ESP32-S3。
 
+四板无线业务使用单独的 `WifiBench` 镜像和相同的接线。烧录、配对、启动和验收见[四板无线实测说明](WIFI_BENCH.md)。
+
 ## 本地 SPI 候选引脚
 
 适用对象为 ESP32-S3-WROOM-1-N16R8 或引出对应 GPIO 的转接板。表中 GPIO 是芯片信号名，和转接板的排针编号分别核对。
@@ -37,7 +39,7 @@ python -X utf8 tests/wifi_sim/build_bridge_probe.py
 
 STM32 每次读到 READY 高并启用传输后，必须先观察该信号拉低才接受下一次 READY。PA8/PB0 的下降沿锁存在 EXTI 挂起位，短低脉冲也能在下一次轮询消费，且保留 G–M 的 EXTI4 配置。CS 建立时间从拉低后的首次轮询开始计，等待至少 2 µs 才开启 SPI DMA 请求。上板仍需用逻辑分析仪核对两端 READY、电平、CS 和 SCLK。 [STM32F103 参考手册](https://www.st.com/resource/en/reference_manual/rm0008-stm32f103xx-advanced-armbased-32bit-mcus-stmicroelectronics.pdf#page=213) · [ESP32-S3 SPI 握手](https://docs.espressif.com/projects/esp-idf/en/stable/esp32s3/api-reference/peripherals/spi_slave.html)
 
-ESP32 对端可用 `ESP32/ESP32.ino`，或在 ESP-IDF 5.5 环境下编译 `Platform/WIFI/esp32_probe`。两者都用 READY 和 SPI DMA 将每个 64 字节请求在下一笔传输返回。用 SWD 观察 STM32 的 `g_bridge_probe_completed` 和 `g_bridge_probe_status`，完整通过时分别为 4096 和 2。这个联调目标用于验证本地物理接线和方向，实际三链路 ESP-NOW 的业务转发以及 G/P1/P2 的生产控制状态机仍需接入。
+ESP32 对端可用 Arduino 工程的初始回显模式，或在 ESP-IDF 5.5 环境下编译 `Platform/WIFI/esp32_probe`。两者都用 READY 和 SPI DMA 将每个 64 字节请求在下一笔传输返回。用 SWD 观察 STM32 的 `g_bridge_probe_completed` 和 `g_bridge_probe_status`，完整通过时分别为 4096 和 2。三链路业务测试使用 WifiBench 和 Arduino 的 bridge 模式。
 
 ## 对现有仿真的解读
 

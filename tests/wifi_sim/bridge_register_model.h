@@ -8,6 +8,10 @@ extern EXTI_TypeDef bridge_exti;
 extern SPI_TypeDef bridge_spi_1, bridge_spi_2;
 extern DMA_TypeDef bridge_dma;
 extern DMA_Channel_TypeDef bridge_dma_2, bridge_dma_3, bridge_dma_4, bridge_dma_5;
+#if BRIDGE_FAST
+extern unsigned bridge_disabled_irq;
+#define NVIC_DisableIRQ(irq) (bridge_disabled_irq=(unsigned)(irq))
+#endif
 
 #undef GPIOA
 #undef GPIOB

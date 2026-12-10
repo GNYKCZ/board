@@ -32,7 +32,7 @@ void spiEcho(void *) {
       vTaskDelete(nullptr);
       return;
     }
-    SpiEchoRotate(&tx, &rx, transfer.trans_len);
+    if (!RadioBridgeSpi(tx,rx,transfer.trans_len)) SpiEchoRotate(&tx, &rx, transfer.trans_len);
   }
 }
 

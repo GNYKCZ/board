@@ -14,11 +14,11 @@ def run(tool, *args):
     subprocess.run([str(tool), *map(str, args)], cwd=ROOT, check=True)
 
 
-def host(cc, output):
+def host(cc, output, fast=0):
     env = dict(os.environ, PATH=str(cc.resolve().parent) + os.pathsep + os.environ.get("PATH", ""))
-    exe = output / "bridge_register_host.exe"
+    exe = output / ("bridge_register_fast.exe" if fast else "bridge_register_host.exe")
     subprocess.run([str(cc), "-std=c99", "-O2", "-Wall", "-Wextra", "-Werror",
-                    "-DBRIDGE_REGISTER_MODEL", "-DSTM32F10X_MD", "-IGateway/CORE", "-IGateway/USER",
+                    "-DBRIDGE_REGISTER_MODEL", f"-DBRIDGE_FAST={fast}", "-DSTM32F10X_MD", "-IGateway/CORE", "-IGateway/USER",
                     "-Itests/wifi_sim", "-IPlatform/WIFI", "Platform/WIFI/stm32_bridge.c",
                     "tests/wifi_sim/bridge_register_host.c", "-o", str(exe)], cwd=ROOT, check=True, env=env)
     subprocess.run([str(exe)], check=True)
@@ -66,6 +66,7 @@ def main():
     args = parser.parse_args()
     OUT.mkdir(parents=True, exist_ok=True)
     host(args.host_cc, OUT)
+    host(args.host_cc, OUT, 1)
     if not args.host_only:
         for role, board in enumerate(("G", "P1", "P2")):
             target(args.armcc_bin, OUT, board, role)

@@ -1,4 +1,5 @@
 #include "RadioProbe.h"
+#include "BenchLink.h"
 #include <Arduino.h>
 #include <Preferences.h>
 #include <WiFi.h>
@@ -122,6 +123,8 @@ void savePeer(uint8_t index, const Peer &peer) {
   }
 }
 
+#include "BenchRadio.h"
+
 void enqueue(const uint8_t *mac, const uint8_t *bytes, int size) {
   if (!mac || !bytes || size < static_cast<int>(Header) || size > static_cast<int>(Capacity)) return;
   const uint32_t receivedAt = micros();
@@ -143,7 +146,7 @@ void enqueue(const uint8_t *mac, const uint8_t *bytes, int size) {
 
 #if ESP_IDF_VERSION_MAJOR >= 5
 void onReceive(const esp_now_recv_info_t *info, const uint8_t *bytes, int size) {
-  if (info) enqueue(info->src_addr, bytes, size);
+  if (info && info->des_addr && !(info->des_addr[0]&1U)) enqueue(info->src_addr, bytes, size);
 }
 #else
 void onReceive(const uint8_t *mac, const uint8_t *bytes, int size) {
@@ -152,6 +155,7 @@ void onReceive(const uint8_t *mac, const uint8_t *bytes, int size) {
 #endif
 
 void status() {
+  benchStatus();
   uint32_t version = 0;
   if (running) esp_now_get_version(&version);
   Serial.printf("role=%s MAC=%s channel=%u ESP-NOW=%lu limit=%u\n",
@@ -217,6 +221,11 @@ void command(char *line) {
   if (!verb) return;
   if (strcmp(verb, "status") == 0) {
     status();
+    return;
+  }
+  if (bridging.load()) { Serial.println("Bridge active. Reset all boards before a new run."); return; }
+  if (strcmp(verb,"bridge")==0) {
+    startBench(strtok_r(nullptr," \t",&save));
     return;
   }
   const uint8_t target = roleOf(strtok_r(nullptr, " \t", &save));
@@ -299,9 +308,12 @@ void RadioProbePoll() {
     // Only the first receive may sleep. A packet wakes the task immediately.
     const unsigned wait = (i == 0 && !expired && !Serial.available()) ? 1 : 0;
     if (xQueueReceive(incoming, &slot, wait) != pdTRUE) break;
-    respond(packets[slot]);
+    if (slot==Wake) continue;
+    if (bridging.load()) radioInput(packets[slot]);
+    else respond(packets[slot]);
     xQueueSend(available, &slot, 0);
   }
+  radioOutput();
   if (expired && outstanding < Roles) {
     Serial.printf("Timeout: %s\n", names[outstanding]);
     outstanding = Unassigned;
@@ -325,4 +337,10 @@ void RadioProbePoll() {
       overflow = true;
     }
   }
+}
+
+bool RadioBridgeSpi(uint8_t *tx,const uint8_t *rx,size_t bits) {
+  if (!bridging.load()) return false;
+  spiInput(tx,rx,bits);
+  return true;
 }

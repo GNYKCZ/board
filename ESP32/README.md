@@ -1,6 +1,6 @@
 # Arduino ESP32-S3 三板共用联调工程
 
-打开 `ESP32.ino`。G、P1、P2 使用同一份程序，串口设置各自角色，对端配置保存在各模块的 NVS。这个工程提供两项联调。本地 SPI 回显对应 STM32 的 `WifiBridgeCheck`。ESP-NOW 加密回显用于独立试验三对无线链路和不同包长，G、P1、P2 的实驱控制报文仍需通过后续桥接层接入。
+打开 `ESP32.ino`。G、P1、P2 共用同一程序，角色与对端配对保存在各自的 NVS。上电先提供本地 SPI 与无线回显。发送 `bridge XXXXXXXX` 后转发四板业务报文，STM32 使用独立的 WifiBench 固件。首次上机请按[四板台架步骤](../docs/WIFI_BENCH.md)烧录、接线和配对。
 
 ## 编译选项
 

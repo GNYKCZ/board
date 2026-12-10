@@ -54,6 +54,12 @@ static void configure_ready_edge(void)
     EXTI->RTSR &= ~mask;
     EXTI->FTSR |= mask;
     clear_ready_fall();
+#if BRIDGE_FAST
+    /* Use the EXTI pending latch without dispatching the old wired ISR.
+     * WifiBench owns these vectors. G-M uses a separate EXTI4 vector. */
+    NVIC_DisableIRQ(link.ready_pin ? EXTI9_5_IRQn : EXTI0_IRQn);
+    EXTI->IMR |= mask;
+#endif
     link.need_ready_fall = 0U;
 }
 
@@ -99,7 +105,11 @@ int BridgeSPI_Init(enum BridgeBoard board)
         configure_pin(GPIOB, 3U, GPIO_AF_10MHZ);
         configure_pin(GPIOB, 4U, GPIO_FLOATING);
         configure_pin(GPIOB, 5U, GPIO_AF_10MHZ);
+#if BRIDGE_FAST
+        link.spi->CR1 = SPI_CR1_BR_1; /* 72 MHz / 8 */
+#else
         link.spi->CR1 = SPI_CR1_BR_1 | SPI_CR1_BR_0;  /* 72 MHz / 16 */
+#endif
     } else {
         if (board == BRIDGE_P2) { RCC->APB2ENR &= ~RCC_APB2ENR_SPI1EN; }
         RCC->APB1ENR |= RCC_APB1ENR_SPI2EN;
@@ -113,7 +123,11 @@ int BridgeSPI_Init(enum BridgeBoard board)
         configure_pin(GPIOB, 13U, GPIO_AF_10MHZ);
         configure_pin(GPIOB, 14U, GPIO_FLOATING);
         configure_pin(GPIOB, 15U, GPIO_AF_10MHZ);
+#if BRIDGE_FAST
+        link.spi->CR1 = SPI_CR1_BR_0; /* 36 MHz / 4 */
+#else
         link.spi->CR1 = SPI_CR1_BR_1;  /* 36 MHz / 8 */
+#endif
     }
     configure_pin(link.cs_port, link.cs_pin, GPIO_OUT_10MHZ);
     link.ready_port->BRR = 1U << link.ready_pin;

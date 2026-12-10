@@ -14,6 +14,7 @@ EXTI_TypeDef bridge_exti;
 SPI_TypeDef bridge_spi_1, bridge_spi_2;
 DMA_TypeDef bridge_dma;
 DMA_Channel_TypeDef bridge_dma_2, bridge_dma_3, bridge_dma_4, bridge_dma_5;
+unsigned bridge_disabled_irq;
 
 static unsigned pin_mode(GPIO_TypeDef *gpio, unsigned pin)
 {
@@ -43,7 +44,13 @@ static void check_board(enum BridgeBoard board)
     assert(pin_mode(GPIOA, 13) == 4 && pin_mode(GPIOA, 14) == 4);
     assert(RCC->APB1RSTR == 0 && RCC->APB2RSTR == 0);
     const unsigned edge = 1U << (board == BRIDGE_P1 ? 0U : 8U);
-    assert(EXTI->IMR == (1U << 4) && EXTI->RTSR == (1U << 4));
+#if BRIDGE_FAST
+    assert(EXTI->IMR == ((1U << 4)|edge));
+    assert(bridge_disabled_irq==(unsigned)(board==BRIDGE_P1?EXTI0_IRQn:EXTI9_5_IRQn));
+#else
+    assert(EXTI->IMR == (1U << 4));
+#endif
+    assert(EXTI->RTSR == (1U << 4));
     assert((EXTI->FTSR & ((1U << 4) | edge)) == ((1U << 4) | edge));
     if (board == BRIDGE_P1) {
         assert(!(RCC->APB1ENR & RCC_APB1ENR_SPI2EN));
@@ -53,13 +60,13 @@ static void check_board(enum BridgeBoard board)
         assert((AFIO->EXTICR[0] & 15U) == 1U);
         assert(pin_mode(GPIOB, 0) == 8 && pin_mode(GPIOA, 15) == 1);
         assert(pin_mode(GPIOB, 3) == 9 && pin_mode(GPIOB, 4) == 4 && pin_mode(GPIOB, 5) == 9);
-        assert((SPI1->CR1 & SPI_CR1_BR) == (SPI_CR1_BR_0 | SPI_CR1_BR_1));
+        assert((SPI1->CR1 & SPI_CR1_BR) == (BRIDGE_FAST?SPI_CR1_BR_1:(SPI_CR1_BR_0 | SPI_CR1_BR_1)));
     } else {
         assert(RCC->APB1ENR & RCC_APB1ENR_SPI2EN);
         assert((AFIO->EXTICR[2] & 15U) == 0U);
         assert(pin_mode(GPIOA, 8) == 8 && pin_mode(GPIOB, 12) == 1);
         assert(pin_mode(GPIOB, 13) == 9 && pin_mode(GPIOB, 14) == 4 && pin_mode(GPIOB, 15) == 9);
-        assert((SPI2->CR1 & SPI_CR1_BR) == SPI_CR1_BR_1);
+        assert((SPI2->CR1 & SPI_CR1_BR) == (BRIDGE_FAST?SPI_CR1_BR_0:SPI_CR1_BR_1));
         if (board == BRIDGE_G) {
             assert(SPI1->CR1 == 0x345U && DMA1_Channel2->CCR == 0x10U);
             assert(RCC->APB2ENR & RCC_APB2ENR_SPI1EN);
