@@ -22,6 +22,7 @@ def build(output, shared=False):
     for role in ("G", "P1", "P2"):
         obj = output / f"{role}.o"
         subprocess.run([*flags, f"-DRadioProbeBegin=Begin{role}", f"-DRadioProbePoll=Poll{role}", f"-DRadioBridgeSpi=Spi{role}",
+                        f"-DRadioBridgeSpiFailed=SpiFailed{role}",
                         "-c", str(ROOT / "ESP32/RadioProbe.cpp"), "-o", str(obj)], check=True, env=env)
         objects.append(str(obj))
     exe = output / ("radio.dll" if shared else "radio_host.exe")

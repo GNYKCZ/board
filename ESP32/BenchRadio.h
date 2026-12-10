@@ -2,6 +2,7 @@
 // radio state. The SPI task exchanges complete messages through bounded queues.
 constexpr uint8_t BenchMagic=0xe4, Wake=255;
 constexpr unsigned Envelope=18;
+unsigned radioChannel();
 std::atomic<bool> ackTimer{false};
 std::atomic<bool> bridging{false};
 std::atomic<unsigned> benchFault{0}, spiCells{0};
@@ -11,6 +12,7 @@ QueueHandle_t toSpi, toRadio[Roles];
 uint32_t runId, retries, duplicates, accepted, sentPackets;
 struct Direction {
   uint32_t tx,rx,started;
+  uint32_t retryUs=1600;
   unsigned length;
   bool retried,ackPending;
   uint32_t ackSince;
@@ -28,12 +30,16 @@ void benchStatus() {
   Serial.printf("bridge run=%08lx rate=24M fault=%u cells=%u tx=%lu rx=%lu retries=%lu duplicates=%lu\n",
       (unsigned long)runId,benchFault.load(),spiCells.load(),(unsigned long)sentPackets,
       (unsigned long)accepted,(unsigned long)retries,(unsigned long)duplicates);
-  Serial.printf("spi_online=%u max_cell_us=%u\n",spiOnline.load()?1U:0U,maxCellUs.load());
+  Serial.printf("spi_online=%u max_cell_us=%u\n",spiOnline.load() && !benchFault.load()?1U:0U,maxCellUs.load());
 }
 
 void startBench(const char *id) {
 #if ESP_IDF_VERSION_MAJOR >= 5 && defined(ESP_NOW_MAX_DATA_LEN_V2)
   uint8_t token[4];
+  if (benchFault.load() || radioChannel()!=Channel) {
+    Serial.printf("Bridge unavailable: SPI fault=%u or wrong Wi-Fi channel\n",benchFault.load());
+    return;
+  }
   if (!running || role>=Roles || outstanding!=Unassigned || !hexBytes(id,token,4,false) ||
       !bl32(token)) {
     Serial.println("Set role and peers, finish ping, then bridge <8 nonzero hex digits>");
@@ -72,6 +78,24 @@ void envelope(uint8_t *p,unsigned dest,unsigned kind,uint32_t number,unsigned si
   blPut32(p+14,lanes[dest].rx);
 }
 
+void acknowledge(Direction &lane,uint32_t number,uint32_t receivedAt) {
+  if (!lane.length || number!=lane.tx) return;
+  // A retransmission makes the RTT ambiguous. Otherwise track a decaying
+  // upper bound per peer, including a guard for callback/scheduler jitter.
+  uint32_t estimate=lane.retryUs;
+  if (!lane.retried) {
+    const uint32_t sample=receivedAt-lane.started;
+    if (sample<16000U) {
+      estimate-= (estimate-1600U)/32U;
+      if (estimate<sample+400U) estimate=sample+400U;
+    }
+  } else {
+    estimate+=400U;
+  }
+  lane.retryUs=estimate>3200U?3200U:estimate;
+  lane.length=0;
+}
+
 void radioInput(const Datagram &packet) {
   const uint8_t *p=packet.bytes;
   if (benchFault.load() || packet.size<Envelope || p[0]!=BenchMagic || p[2]!=role ||
@@ -82,11 +106,11 @@ void radioInput(const Datagram &packet) {
       !number || n+Envelope!=packet.size) return;
   Direction &lane=lanes[src];
   if (!kind) {
-    if (!n && lane.length && number==lane.tx) lane.length=0;
+    if (!n) acknowledge(lane,number,packet.receivedAt);
     return;
   }
   if (blOther(role,kind)!=src || !n || n>(kind==BL_PEER?BL_MAX:BL_SMALL)) return;
-  if (lane.length && bl32(p+14)==lane.tx) lane.length=0;
+  acknowledge(lane,bl32(p+14),packet.receivedAt);
   if (number==lane.rx) ++duplicates;
   else {
     if (number!=lane.rx+1U) return;
@@ -110,7 +134,7 @@ void radioOutput() {
     if (lane.length) {
       uint32_t age=micros()-lane.started;
       if (age>=16000U) { failBench(51); return; }
-      if (age>=1600U && !lane.retried) {
+      if (age>=lane.retryUs && !lane.retried) {
         lane.retried=true; ++retries; send=true;
       }
     } else {
@@ -158,8 +182,6 @@ void spiInput(uint8_t *tx,const uint8_t *rx,size_t bits) {
     return;
   }
   if (!synced || rx[2]>BL_PEER || bl16(rx+4)!=rxSeq++) failBench(62);
-  started=true;
-  spiOnline.store(!benchFault.load());
   if (!benchFault.load()) {
     const unsigned kind=rx[2],n=bl16(rx+6),off=bl16(rx+8);
     if (off!=received || (received && (in.kind!=kind || in.size!=n))) failBench(63);
@@ -176,6 +198,10 @@ void spiInput(uint8_t *tx,const uint8_t *rx,size_t bits) {
     }
   }
   if (benchFault.load()) { blCell(tx,role,BL_FAULT,0,nullptr,0,0); return; }
+  if (!started) {
+    started=true;
+    spiOnline.store(true);
+  }
   if (!out.size && xQueueReceive(toSpi,&out,0)!=pdTRUE) out.kind=BL_IDLE;
   blCell(tx,role,out.kind,txSeq++,out.data,out.size,offset);
   if (out.size) {

@@ -4,6 +4,8 @@
 
 ## 编译选项
 
+板间采用 ESP-NOW 加密直连。三颗 ESP 无需连接路由器或手机热点，也无需 SSID、密码或 IP 地址。`ESP32.ino` 中的 `setup()` 调用 `RadioProbe.cpp` 的 `RadioProbeBegin()` 启动 Wi-Fi 并设置信道。首次使用时，台架脚本的 `--pair` 通过 USB 串口写入每颗模块的角色、对端 MAC 和链路密钥，后续从 NVS 自动恢复。输入 `status` 可查看当前传输方式和实际信道。
+
 - 开发板 `ESP32S3 Dev Module`。
 - `Flash Size` 选 16 MB，`PSRAM` 选 OPI PSRAM，适用于 `ESP32-S3-WROOM-1-N16R8`。
 - 使用原生 USB 线时打开 `USB CDC On Boot`。使用外接 USB 转串口接 UART0 时关闭它。

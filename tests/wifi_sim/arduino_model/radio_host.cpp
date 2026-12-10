@@ -122,6 +122,9 @@ int xQueueReceive(QueueHandle_t handle, void *data, unsigned wait) {
 esp_err_t esp_wifi_get_mac(int, uint8_t *out) { memcpy(out, current->mac.data(), 6); return ESP_OK; }
 esp_err_t esp_wifi_set_ps(int) { return ESP_OK; }
 esp_err_t esp_wifi_set_channel(uint8_t channel, int) { current->channel = channel; return ESP_OK; }
+esp_err_t esp_wifi_get_channel(uint8_t *primary,wifi_second_chan_t *secondary) {
+    *primary=current->channel; *secondary=WIFI_SECOND_CHAN_NONE; return ESP_OK;
+}
 esp_err_t esp_now_init() { return ESP_OK; }
 esp_err_t esp_now_set_peer_rate_config(const uint8_t *mac,esp_now_rate_config_t *cfg) {
     return current->peers.count(macOf(mac)) && cfg->phymode==WIFI_PHY_MODE_11G && cfg->rate==WIFI_PHY_RATE_24M ? ESP_OK : -1;
@@ -409,5 +412,9 @@ int main() {
     checkPairs();
     checkFaults();
     checkBurst();
+    nodes[0].channel=11;
+    assert(strstr(bench_command(0,"bridge 1234abcd"),"wrong Wi-Fi channel"));
+    assert(strstr(bench_status(0),"channel=11 "));
     for (auto *q : queues) delete q;
+    return 0;
 }

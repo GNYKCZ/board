@@ -7,7 +7,7 @@
 #include "../../../../ESP32/SpiEcho.h"
 
 #define PROBE_READY GPIO_NUM_4
-#define PROBE_BYTES SPI_ECHO_BYTES
+#define PROBE_BYTES SPI_DMA_BYTES
 
 static DMA_ATTR uint8_t rx[PROBE_BYTES];
 static DMA_ATTR uint8_t tx[PROBE_BYTES];
@@ -28,7 +28,8 @@ void app_main(void)
 {
     const spi_bus_config_t bus = {
         .sclk_io_num = GPIO_NUM_12, .mosi_io_num = GPIO_NUM_11, .miso_io_num = GPIO_NUM_13,
-        .quadwp_io_num = -1, .quadhd_io_num = -1, .max_transfer_sz = PROBE_BYTES,
+        .quadwp_io_num = -1, .quadhd_io_num = -1, .data4_io_num = -1, .data5_io_num = -1,
+        .data6_io_num = -1, .data7_io_num = -1, .max_transfer_sz = PROBE_BYTES,
     };
     const spi_slave_interface_config_t slave = {
         .spics_io_num = GPIO_NUM_10, .mode = 0, .queue_size = 1,
@@ -46,6 +47,7 @@ void app_main(void)
         transfer.tx_buffer = sending;
         transfer.rx_buffer = receiving;
         ESP_ERROR_CHECK(spi_slave_transmit(SPI2_HOST, &transfer, portMAX_DELAY));
+        if (transfer.trans_len > SPI_ECHO_BYTES*8U) memset(receiving + SPI_ECHO_BYTES, 0, 4);
         SpiEchoRotate(&sending, &receiving, transfer.trans_len);
     }
 }

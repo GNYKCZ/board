@@ -34,6 +34,7 @@ esp_err_t esp_now_set_peer_rate_config(const uint8_t *,esp_now_rate_config_t *);
 using Receive = void (*)(const esp_now_recv_info_t *, const uint8_t *, int);
 
 struct SerialModel {
+    void begin(unsigned) {}
     void print(const char *);
     void println(const char *);
     void printf(const char *, ...);
@@ -64,6 +65,8 @@ int xQueueReceive(QueueHandle_t, void *, unsigned);
 esp_err_t esp_wifi_get_mac(int, uint8_t *);
 esp_err_t esp_wifi_set_ps(int);
 esp_err_t esp_wifi_set_channel(uint8_t, int);
+using wifi_second_chan_t=int;
+esp_err_t esp_wifi_get_channel(uint8_t *, wifi_second_chan_t *);
 esp_err_t esp_now_init();
 esp_err_t esp_now_deinit();
 esp_err_t esp_now_set_pmk(const uint8_t *);

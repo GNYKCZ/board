@@ -34,10 +34,11 @@ static inline unsigned blPart(unsigned n,unsigned offset)
 static inline void blCell(uint8_t *p,unsigned role,unsigned kind,unsigned seq,
                           const uint8_t *data,unsigned size,unsigned offset)
 {
-    memset(p,0,BL_CELL);
+    unsigned count = size ? blPart(size,offset) : 0;
     p[0]=0xb7; p[1]=(uint8_t)role; p[2]=(uint8_t)kind; p[3]=1;
     blPut16(p+4,seq); blPut16(p+6,size); blPut16(p+8,offset);
-    if (size) memcpy(p+10,data+offset,blPart(size,offset));
+    if (count) memcpy(p+10,data+offset,count);
+    if (count<BL_PART) memset(p+10+count,0,BL_PART-count);
     blPut16(p+62,blCrc(p,62));
 }
 static inline int blValid(const uint8_t *p,unsigned role)

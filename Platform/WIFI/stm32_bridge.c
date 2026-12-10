@@ -54,12 +54,10 @@ static void configure_ready_edge(void)
     EXTI->RTSR &= ~mask;
     EXTI->FTSR |= mask;
     clear_ready_fall();
-#if BRIDGE_FAST
     /* Use the EXTI pending latch without dispatching the old wired ISR.
-     * WifiBench owns these vectors. G-M uses a separate EXTI4 vector. */
+     * Both bridge targets own these vectors. G-M uses a separate EXTI4 vector. */
     NVIC_DisableIRQ(link.ready_pin ? EXTI9_5_IRQn : EXTI0_IRQn);
     EXTI->IMR |= mask;
-#endif
     link.need_ready_fall = 0U;
 }
 
@@ -75,7 +73,11 @@ static void quiesce(void)
     link.tx_dma->CCR = 0;
     link.spi->CR1 &= (uint16_t)~SPI_CR1_SPE;
     deselect();
-    DMA1->IFCR = 0xffU << dma_shift();
+    const uint32_t mask=0xffU << dma_shift();
+    DMA1->IFCR = mask;
+#ifdef BRIDGE_REGISTER_MODEL
+    DMA1->ISR &= ~mask; /* IFCR write-one-to-clear side effect in the RAM model. */
+#endif
     /* Read DR then SR to clear any receive overrun from a cancelled frame. */
     (void)link.spi->DR;
     (void)link.spi->SR;
@@ -159,7 +161,6 @@ int BridgeSPI_Start(const uint8_t *tx, uint8_t *rx, size_t length, uint16_t now,
         return 0;
     }
 
-    DMA1->IFCR = 0xffU << dma_shift();
     link.rx_dma->CMAR = (uint32_t)(uintptr_t)rx;
     link.tx_dma->CMAR = (uint32_t)(uintptr_t)tx;
     link.rx_dma->CNDTR = link.tx_dma->CNDTR = (uint16_t)length;

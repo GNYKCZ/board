@@ -4,6 +4,8 @@ G、P1、P2 各配一颗 ESP32-S3-WROOM-1-N16R8。三对模块在 2.4 GHz 信道
 
 ## 烧录与接线
 
+三条无线链路采用 ESP-NOW，无需输入手机热点的名称或密码。Arduino 的 `setup()` 调用 `RadioProbeBegin()`，后者启用 Wi-Fi STA、关闭无线省电、设置信道 6 并初始化 ESP-NOW，然后从 NVS 读取角色、对端 MAC 和各链路的密钥。首次写入这些配对信息的步骤见下文 `--pair`。模块响应 `status` 时显示传输方式和驱动读回的实际信道。只有进入 `bridge` 业务模式时才配置每个对端的 24 Mbit/s 物理发送速率。[乐鑫 ESP-NOW 文档](https://docs.espressif.com/projects/esp-idf/en/v5.5/esp32s3/api-reference/network/esp_now.html)
+
 1. 拆掉 G–P1、G–P2 和 P1–P2 的旧板间信号线，保留 G–M。先烧录 STM32，再断电接入模块。旧版 P2 会把 PA8 驱动为输出，接 ESP 的 READY 前务必确认已换成 P2-WifiBench。
 2. 用 SWD 将 G、P1、P2 各自的 `*-WifiBench.hex` 写入对应 STM32。M 使用现有配套公开测试种子版 Live52。归档里的 `M-Live52.hex` 为原版配套镜像，已经运行这一版的 M 可直接沿用。不要将 `WifiBridgeCheck` 回显镜像用于业务测试。
 3. 三颗 ESP 烧同一份 Arduino 工程。开发板选 ESP32S3 Dev Module，16 MB Flash、OPI PSRAM。上板包预编译镜像对应原生 USB CDC。只有 USB 转 UART 接口的转接板，请在 Arduino 中关闭 USB CDC On Boot 并重新上传，才能从该接口运行配对工具。裸 WROOM 模组需要载板提供 3.3 V 稳压、EN、BOOT、下载接口和对应引脚。直接用 GPIO 编号核对载板丝印。
@@ -49,11 +51,23 @@ python -X utf8 .\start_bench.py --g COM11 --p1 COM12 --p2 COM13 --pair --monitor
 
 ## 软件实现与复测
 
-本次端到端模型在 24 Mbit/s、每帧 200 µs 固定开销叠加 0–50 µs 抖动、每 100 µs 完成一笔本地 SPI 的条件下跑满 4096 拍并完成终态握手。命令 P99 为 7.378 ms，最大 7.478 ms，G 最小下拍准备余量 2.550 ms。每拍控制请求、模拟 PWM 和施加偏移均与有线参考一致。一次丢失数据包或单独确认包的两项 128 拍回归也全部完成，最大命令延迟分别为 8.178 和 8.378 ms。更密集丢失或将无线固定开销提高到 750 µs 时，首拍触发 M 的命令截止保护。将本地 SPI 事务间隔设为 150 µs 时，完成两拍后触发 G 错误 405。模型按 25 µs 推进，不模拟 Cortex-M3 指令执行时间、电机动力学或现场 RF 竞争。
+端到端模型使用 24 Mbit/s、每帧 200 µs 固定开销、0–50 µs 随机抖动和 100 µs 本地 SPI 事务间隔。相同随机种子下，新旧无线版本都完成了 4096 拍及终态握手，每拍控制请求、模拟 PWM 和施加偏移都与有线参考一致。
+
+| 4096 拍模型指标 | 旧版 11816aa | 本版 |
+|---|---:|---:|
+| M 采样到命令 P99 | 7.378 ms | 6.878 ms |
+| M 采样到命令最大值 | 7.478 ms | 6.978 ms |
+| G 下一拍最小准备余量 | 2.550 ms | 2.750 ms |
+| 无注入丢包时的无线重发 | 3776 次 | 20 次 |
+| 无线业务与确认帧合计 | 201677 | 194165 |
+
+单独丢失一个数据包或一个确认包时，两项 128 拍回归均完成，命令延迟最大值分别为 8.178 和 7.778 ms。连续丢弃四个数据包或将每帧固定开销提高到 750 µs 时，M 首拍触发命令截止保护。将本地 SPI 事务间隔设为 150 µs 时，系统完成五拍后报告错误 405。模型按 25 µs 推进，CPU 指令耗时、射频竞争和实际机构响应仍需上板测量。
 
 `WifiBench` 从 Live52 的 Keil 工程读取计算代码和编译宏，独立构建板级初始化和三个无线接口。P1–P2 保留全双工业务语义，将全零占位压缩为短消息，接收端按原长度重建并校验。G–P2 的显式结果可由 P2 提前发送，启动阶段保留上一笔 SPI 应答。每个无线方向有序号、会话号和确认，重复数据可再次确认，业务只接收一次。空口收到数据后先存入本地队列，再确认。STM32 继续检查帧内容、长度和状态。M 的采样、PWM 和截止判定使用原版代码。
 
-业务模式等待确认 1.6 ms 后允许一次重发。当前设置优先给短命令留出重发时间。在无注入丢包的 4096 拍模型中，P2 有 3776 次因确认迟到而重发，接收方均已去重。上板需把三端重发计数与截止余量一起记录。
+每个对端的重发等待从 1.6 ms 起步，根据实际确认往返时间独立调整，最长 3.2 ms。每条消息最多重发一次。M 仍按原来的 9 ms 截止判断命令。上板时同时记录重发次数和 M 的最坏延迟。
+
+STM32 测试覆盖三个角色的 GPIO、EXTI、SPI、DMA 和 READY。ESP32-S3 测试运行实际 Arduino SPI 任务，在主机内存中使用已安装 SDK 的寄存器布局和底层读写函数。测试包含握手、正常帧、长短异常帧、CRC 错误和驱动中止。线上每笔仍为 64 字节，ESP 从机 DMA 描述符保留额外 4 字节来识别超长事务。错误 65 表示本地 SPI 初始化或驱动事务失败。[乐鑫 SPI 从机事务长度说明](https://docs.espressif.com/projects/esp-idf/en/v5.5/esp32s3/api-reference/peripherals/spi_slave.html)
 
 在仓库根目录执行以下命令可重建 STM32 镜像、运行寄存器测试并运行无线业务模型。Keil 工程与带符号 AXF 位于 tests/Build/WifiBench 下各板目录。模型使用真实 G/P1/P2 计算代码、STM32 无线适配器及 Arduino 桥接代码，替代 Wi-Fi 驱动、SPI 硬件和 M 的物理采样及执行过程。
 
@@ -61,6 +75,7 @@ python -X utf8 .\start_bench.py --g COM11 --p1 COM12 --p2 COM13 --pair --monitor
 python -X utf8 tests/wifi_sim/build_wifi_bench.py
 python -X utf8 tests/wifi_sim/build_bridge_probe.py --host-only
 python -X utf8 tests/wifi_sim/check_arduino_radio.py
+python -X utf8 tests/wifi_sim/check_s3_spi.py
 python -X utf8 tests/wifi_sim/simulate.py --slots 4096 --cases wired --output tests/Build/bench-reference
 python -X utf8 tests/wifi_sim/bench_sim.py --slots 4096 --cell-us 100 --stagger 300000 --reference tests/Build/bench-reference/wired.csv
 ```

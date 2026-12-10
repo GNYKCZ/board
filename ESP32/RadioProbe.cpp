@@ -154,12 +154,19 @@ void onReceive(const uint8_t *mac, const uint8_t *bytes, int size) {
 }
 #endif
 
+unsigned radioChannel() {
+  uint8_t primary=0;
+  wifi_second_chan_t secondary=WIFI_SECOND_CHAN_NONE;
+  return esp_wifi_get_channel(&primary,&secondary)==ESP_OK ? primary : 0;
+}
+
 void status() {
   benchStatus();
+  Serial.println("transport=ESP-NOW direct (no AP/SSID)");
   uint32_t version = 0;
   if (running) esp_now_get_version(&version);
   Serial.printf("role=%s MAC=%s channel=%u ESP-NOW=%lu limit=%u\n",
-                role < Roles ? names[role] : "unset", WiFi.macAddress().c_str(), Channel,
+                role < Roles ? names[role] : "unset", WiFi.macAddress().c_str(), radioChannel(),
                 static_cast<unsigned long>(version), Capacity);
   Serial.printf("rx_queue_drops=%lu\n", static_cast<unsigned long>(dropped.load(std::memory_order_relaxed)));
   for (uint8_t i = 0; i < Roles; ++i) {
@@ -343,4 +350,9 @@ bool RadioBridgeSpi(uint8_t *tx,const uint8_t *rx,size_t bits) {
   if (!bridging.load()) return false;
   spiInput(tx,rx,bits);
   return true;
+}
+
+void RadioBridgeSpiFailed() {
+  spiOnline.store(false);
+  failBench(65);
 }

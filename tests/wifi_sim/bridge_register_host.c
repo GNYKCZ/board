@@ -44,12 +44,8 @@ static void check_board(enum BridgeBoard board)
     assert(pin_mode(GPIOA, 13) == 4 && pin_mode(GPIOA, 14) == 4);
     assert(RCC->APB1RSTR == 0 && RCC->APB2RSTR == 0);
     const unsigned edge = 1U << (board == BRIDGE_P1 ? 0U : 8U);
-#if BRIDGE_FAST
     assert(EXTI->IMR == ((1U << 4)|edge));
     assert(bridge_disabled_irq==(unsigned)(board==BRIDGE_P1?EXTI0_IRQn:EXTI9_5_IRQn));
-#else
-    assert(EXTI->IMR == (1U << 4));
-#endif
     assert(EXTI->RTSR == (1U << 4));
     assert((EXTI->FTSR & ((1U << 4) | edge)) == ((1U << 4) | edge));
     if (board == BRIDGE_P1) {
@@ -104,7 +100,7 @@ static int exchange(const uint8_t *sending, uint8_t *rx)
         for (unsigned j = 0; j < PROBE_BYTES; ++j) assert(!sending[j]);
     }
     ready->IDR = ready_bit;
-    DMA1->ISR = 0;
+    assert(!(DMA1->ISR & (0xffU << dma_shift)));
     spi->SR = SPI_SR_BSY;
     assert(BridgeSPI_Start(sending, rx, PROBE_BYTES, now, 400U) == 1);
     assert(!(EXTI->PR & ready_bit));
@@ -133,6 +129,7 @@ static int exchange(const uint8_t *sending, uint8_t *rx)
     assert(BridgeSPI_Start(sending, rx, PROBE_BYTES, (uint16_t)(now+130U), 400U) == 0);
     assert(!spi->CR2 && !in->CCR && !out->CCR);
     /* ESP rearmed between polls: the falling edge was shorter than the poll interval. */
+    assert((EXTI->IMR & EXTI->FTSR & ready_bit)!=0);
     EXTI->PR |= ready_bit;
     if (i == corrupt_at) rx[PROBE_BYTES - 1U] ^= 1U;
     return 0;
