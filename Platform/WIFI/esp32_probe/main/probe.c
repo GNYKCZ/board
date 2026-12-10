@@ -4,10 +4,10 @@
 #include "esp_err.h"
 #include "freertos/FreeRTOS.h"
 #include <stdint.h>
-#include <string.h>
+#include "../../../../ESP32/SpiEcho.h"
 
 #define PROBE_READY GPIO_NUM_4
-#define PROBE_BYTES 64U
+#define PROBE_BYTES SPI_ECHO_BYTES
 
 static DMA_ATTR uint8_t rx[PROBE_BYTES];
 static DMA_ATTR uint8_t tx[PROBE_BYTES];
@@ -40,15 +40,12 @@ void app_main(void)
     ESP_ERROR_CHECK(gpio_pullup_en(GPIO_NUM_10));
     ESP_ERROR_CHECK(spi_slave_initialize(SPI2_HOST, &bus, &slave, SPI_DMA_CH_AUTO));
 
+    uint8_t *sending = tx, *receiving = rx;
+    spi_slave_transaction_t transfer = { .length = PROBE_BYTES*8U };
     for (;;) {
-        spi_slave_transaction_t transfer = {
-            .length = PROBE_BYTES*8U, .tx_buffer = tx, .rx_buffer = rx,
-        };
+        transfer.tx_buffer = sending;
+        transfer.rx_buffer = receiving;
         ESP_ERROR_CHECK(spi_slave_transmit(SPI2_HOST, &transfer, portMAX_DELAY));
-        if (transfer.trans_len == PROBE_BYTES*8U && rx[0] == 0xa7U) {
-            memcpy(tx, rx, PROBE_BYTES);
-        } else {
-            memset(tx, 0, PROBE_BYTES);
-        }
+        SpiEchoRotate(&sending, &receiving, transfer.trans_len);
     }
 }

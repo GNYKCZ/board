@@ -1,6 +1,7 @@
 #include <stm32f10x.h>
 #include "bridge_register_model.h"
 #include "stm32_bridge.h"
+#include "bridge_echo_probe.h"
 #include "../../ESP32/SpiEcho.h"
 #include <assert.h>
 #include <stdio.h>
@@ -70,8 +71,14 @@ static void check_board(enum BridgeBoard board)
     }
 }
 
-static void check_transactions(enum BridgeBoard board)
+static enum BridgeBoard active_board;
+static uint8_t buffers[2][SPI_ECHO_BYTES];
+static uint8_t *espTx = buffers[0], *espRx = buffers[1];
+static unsigned transactions, corrupt_at;
+
+static int exchange(const uint8_t *sending, uint8_t *rx)
 {
+    const enum BridgeBoard board = active_board;
     const int spi1 = board == BRIDGE_P1;
     SPI_TypeDef *spi = spi1 ? SPI1 : SPI2;
     DMA_Channel_TypeDef *in = spi1 ? DMA1_Channel2 : DMA1_Channel4;
@@ -81,58 +88,83 @@ static void check_transactions(enum BridgeBoard board)
     unsigned cs_bit = 1U << (spi1 ? 15U : 12U);
     unsigned ready_bit = 1U << (spi1 ? 0U : 8U);
     const unsigned dma_shift = spi1 ? 4U : 12U;
-    uint8_t tx[SPI_ECHO_BYTES], rx[SPI_ECHO_BYTES];
-    uint8_t previous[SPI_ECHO_BYTES] = {0}, readback[SPI_ECHO_BYTES] = {0};
-    unsigned i;
+    const unsigned i = transactions++;
+    const uint16_t now = (uint16_t)(i * 251U);
+    assert(PROBE_BYTES == (unsigned)SPI_ECHO_BYTES);
+    if (i < PROBE_ROUNDS) {
+        assert(sending[0] == SPI_ECHO_REQUEST && sending[1] == (uint8_t)i && sending[2] == (uint8_t)(i >> 8));
+    } else {
+        for (unsigned j = 0; j < PROBE_BYTES; ++j) assert(!sending[j]);
+    }
+    ready->IDR = ready_bit;
+    DMA1->ISR = 0;
+    spi->SR = SPI_SR_BSY;
+    assert(BridgeSPI_Start(sending, rx, PROBE_BYTES, now, 400U) == 1);
+    assert(!(EXTI->PR & ready_bit));
+    assert(BridgeSPI_Start(sending, rx, PROBE_BYTES, now, 400U) == -1);
+    assert(cs->BRR == cs_bit && spi->CR2 == 0);
+    assert((in->CCR & 17U) == 1U && (out->CCR & 17U) == 17U);
+    assert(in->CNDTR == PROBE_BYTES && out->CNDTR == PROBE_BYTES);
+    assert(in->CPAR == (uint32_t)(uintptr_t)&spi->DR && out->CPAR == in->CPAR);
+    assert(in->CMAR == (uint32_t)(uintptr_t)rx && out->CMAR == (uint32_t)(uintptr_t)sending);
+    assert(BridgeSPI_Poll((uint16_t)(now+1U)) == BRIDGE_BUSY && spi->CR2 == 0);
+    assert(BridgeSPI_Poll((uint16_t)(now+2U)) == BRIDGE_BUSY && spi->CR2 == 0);
+    assert(BridgeSPI_Poll((uint16_t)(now+3U)) == BRIDGE_BUSY);
+    assert(spi->CR2 == (SPI_CR2_RXDMAEN | SPI_CR2_TXDMAEN));
+    /* Simulate DMA using the actual Arduino echo handler. */
+    memcpy(rx, espTx, PROBE_BYTES);
+    memcpy(espRx, sending, PROBE_BYTES);
+    SpiEchoRotate(&espTx, &espRx, PROBE_BYTES * 8U);
+    in->CNDTR = out->CNDTR = 0;
+    DMA1->ISR = 0x22U << dma_shift;
+    assert(BridgeSPI_Poll((uint16_t)(now+128U)) == BRIDGE_BUSY);
+    spi->SR = 0;
+    assert(BridgeSPI_Poll((uint16_t)(now+129U)) == BRIDGE_DONE);
+    assert(cs->BSRR == cs_bit && !(spi->CR1 & SPI_CR1_SPE) && !spi->CR2);
+    assert(!in->CCR && !out->CCR && DMA1->IFCR == (0xffU << dma_shift));
+    /* Delayed ESP completion: the old high READY is not permission. */
+    assert(BridgeSPI_Start(sending, rx, PROBE_BYTES, (uint16_t)(now+130U), 400U) == 0);
+    assert(!spi->CR2 && !in->CCR && !out->CCR);
+    /* ESP rearmed between polls: the falling edge was shorter than the poll interval. */
+    EXTI->PR |= ready_bit;
+    if (i == corrupt_at) rx[PROBE_BYTES - 1U] ^= 1U;
+    return 0;
+}
 
+static void check_transactions(enum BridgeBoard board)
+{
+    const int spi1 = board == BRIDGE_P1;
+    SPI_TypeDef *spi = spi1 ? SPI1 : SPI2;
+    DMA_Channel_TypeDef *in = spi1 ? DMA1_Channel2 : DMA1_Channel4;
+    DMA_Channel_TypeDef *out = spi1 ? DMA1_Channel3 : DMA1_Channel5;
+    GPIO_TypeDef *ready = spi1 ? GPIOB : GPIOA;
+    unsigned ready_bit = 1U << (spi1 ? 0U : 8U);
+    const unsigned dma_shift = spi1 ? 4U : 12U;
+    GPIO_TypeDef *cs = spi1 ? GPIOA : GPIOB;
+    unsigned cs_bit = 1U << (spi1 ? 15U : 12U);
+    uint8_t tx[PROBE_BYTES] = {0}, rx[PROBE_BYTES];
+    unsigned completed;
+    active_board = board;
+    assert(in->CPAR == (uint32_t)(uintptr_t)&spi->DR && out->CPAR == in->CPAR);
     ready->IDR = 0;
     assert(BridgeSPI_Start(tx, rx, sizeof(tx), 5U, 100U) == 0);
     assert(BridgeSPI_Start(tx, rx, 63U, 5U, 100U) == -1);
     assert(BridgeSPI_Poll(7U) == BRIDGE_IDLE);
-    for (i = 0; i < 4096U*2U; ++i) {
-        const uint16_t now = (uint16_t)(i*251U);
-        const unsigned second = i & 1U;
-        const uint8_t *sending = second ? readback : tx;
-        if (!second) {
-            tx[0] = SPI_ECHO_REQUEST;
-            tx[1] = (uint8_t)(i >> 1);
-            tx[2] = (uint8_t)(i >> 9);
-            memset(tx + 3, (int)((i >> 1) ^ 0x5aU), sizeof(tx) - 3U);
-        }
-        ready->IDR = ready_bit;
-        DMA1->ISR = 0;
-        spi->SR = SPI_SR_BSY;
-        assert(BridgeSPI_Start(sending, rx, sizeof(tx), now, 400U) == 1);
-        assert(!(EXTI->PR & ready_bit));
-        assert(BridgeSPI_Start(tx, rx, sizeof(tx), now, 400U) == -1);
-        assert(cs->BRR == cs_bit && spi->CR2 == 0);
-        assert((in->CCR & 17U) == 1U && (out->CCR & 17U) == 17U);
-        assert(in->CNDTR == sizeof(rx) && out->CNDTR == sizeof(tx));
-        assert(in->CPAR == (uint32_t)(uintptr_t)&spi->DR && out->CPAR == in->CPAR);
-        assert(in->CMAR == (uint32_t)(uintptr_t)rx && out->CMAR == (uint32_t)(uintptr_t)sending);
-        assert(BridgeSPI_Poll((uint16_t)(now+1U)) == BRIDGE_BUSY && spi->CR2 == 0);
-        assert(BridgeSPI_Poll((uint16_t)(now+2U)) == BRIDGE_BUSY && spi->CR2 == 0);
-        assert(BridgeSPI_Poll((uint16_t)(now+3U)) == BRIDGE_BUSY);
-        assert(spi->CR2 == (SPI_CR2_RXDMAEN | SPI_CR2_TXDMAEN));
-        /* Simulate DMA using the actual Arduino echo handler. */
-        memcpy(rx, previous, sizeof(rx));
-        SpiEchoPrepareReply(previous, sending, sizeof(tx) * 8U);
-        in->CNDTR = out->CNDTR = 0;
-        DMA1->ISR = 0x22U << dma_shift;
-        assert(BridgeSPI_Poll((uint16_t)(now+128U)) == BRIDGE_BUSY);
-        spi->SR = 0;
-        assert(BridgeSPI_Poll((uint16_t)(now+129U)) == BRIDGE_DONE);
-        if (second) { assert(memcmp(tx, rx, sizeof(tx)) == 0); }
-        assert(cs->BSRR == cs_bit && !(spi->CR1 & SPI_CR1_SPE) && !spi->CR2);
-        assert(!in->CCR && !out->CCR && DMA1->IFCR == (0xffU << dma_shift));
-        /* Delayed ESP completion: the old high READY is not permission. */
-        assert(BridgeSPI_Start(tx, rx, sizeof(tx), (uint16_t)(now+130U), 400U) == 0);
-        assert(!spi->CR2 && !in->CCR && !out->CCR);
-        /* ESP rearmed between polls: the falling edge was shorter than the poll interval. */
-        EXTI->PR |= ready_bit;
-    }
-    SpiEchoPrepareReply(previous, tx, (sizeof(tx) - 1U) * 8U);
-    assert(!memcmp(previous, readback, sizeof(previous)));
+
+    transactions = 0;
+    corrupt_at = 0; /* First MISO is undefined, even on a warm restart. */
+    assert(BridgeEchoRun(exchange, &completed) == 2);
+    assert(completed == PROBE_ROUNDS && transactions == PROBE_ROUNDS + 1U);
+    assert(!memcmp(espTx, tx, sizeof(tx))); /* Final padding clears the reply. */
+    transactions = 0;
+    corrupt_at = PROBE_ROUNDS;
+    assert(BridgeEchoRun(exchange, &completed) == -4 && completed == PROBE_ROUNDS - 1U);
+    transactions = 0;
+    corrupt_at = 1;
+    assert(BridgeEchoRun(exchange, &completed) == -4 && !completed);
+    memset(espRx, SPI_ECHO_REQUEST, PROBE_BYTES);
+    SpiEchoRotate(&espTx, &espRx, (PROBE_BYTES - 1U) * 8U);
+    assert(!memcmp(espTx, tx, sizeof(tx)));
 
     assert(BridgeSPI_Start(tx, rx, sizeof(tx), 65520U, 32U) == 1);
     DMA1->ISR = 0;
@@ -163,7 +195,7 @@ int main(void)
     for (board = BRIDGE_G; board <= BRIDGE_P2; ++board) {
         check_board(board);
         check_transactions(board);
-        printf("board %u: 4096 round trips (8192 SPI transactions), pin/clock ownership, READY, DMA and faults passed\n", board);
+        printf("board %u: 4096 verified replies in 4097 SPI transactions, first/last corruption, pin/clock ownership, READY, DMA and faults passed\n", board);
     }
     return 0;
 }

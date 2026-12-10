@@ -2,6 +2,7 @@
 #include <Arduino.h>
 #include <Preferences.h>
 #include <WiFi.h>
+#include <atomic>
 #include "esp_idf_version.h"
 #include "esp_now.h"
 #include "esp_random.h"
@@ -37,7 +38,12 @@ struct Datagram {
 
 const char *const names[Roles] = {"G", "P1", "P2"};
 Preferences preferences;
-QueueHandle_t incoming;
+// Four queued packets plus one that the consumer may still be using.
+constexpr unsigned Slots = QueueDepth + 1;
+static_assert(Slots <= 255, "Queue indices must fit in a byte");
+Datagram packets[Slots];
+QueueHandle_t incoming, available;
+std::atomic<uint32_t> dropped{0};
 uint8_t role = Unassigned;
 Peer peers[Roles] = {};
 bool paired[Roles] = {};
@@ -118,13 +124,21 @@ void savePeer(uint8_t index, const Peer &peer) {
 
 void enqueue(const uint8_t *mac, const uint8_t *bytes, int size) {
   if (!mac || !bytes || size < static_cast<int>(Header) || size > static_cast<int>(Capacity)) return;
-  // ESP-NOW invokes RX callbacks sequentially on its Wi-Fi task.
-  static Datagram packet;
-  packet.receivedAt = micros();
+  const uint32_t receivedAt = micros();
+  uint8_t slot;
+  if (xQueueReceive(available, &slot, 0) != pdTRUE) {
+    dropped.fetch_add(1, std::memory_order_relaxed);
+    return;
+  }
+  Datagram &packet = packets[slot];
+  packet.receivedAt = receivedAt;
   memcpy(packet.mac, mac, sizeof(packet.mac));
   packet.size = size;
   memcpy(packet.bytes, bytes, size);
-  xQueueSend(incoming, &packet, 0);
+  if (xQueueSend(incoming, &slot, 0) != pdTRUE) {
+    xQueueSend(available, &slot, 0);
+    dropped.fetch_add(1, std::memory_order_relaxed);
+  }
 }
 
 #if ESP_IDF_VERSION_MAJOR >= 5
@@ -143,6 +157,7 @@ void status() {
   Serial.printf("role=%s MAC=%s channel=%u ESP-NOW=%lu limit=%u\n",
                 role < Roles ? names[role] : "unset", WiFi.macAddress().c_str(), Channel,
                 static_cast<unsigned long>(version), Capacity);
+  Serial.printf("rx_queue_drops=%lu\n", static_cast<unsigned long>(dropped.load(std::memory_order_relaxed)));
   for (uint8_t i = 0; i < Roles; ++i) {
     if (paired[i]) Serial.printf("paired=%s\n", names[i]);
   }
@@ -178,6 +193,9 @@ void respond(Datagram &packet) {
       !paired[remote] || memcmp(packet.mac, peers[remote].mac, sizeof(packet.mac)) != 0) return;
   uint32_t number = 0;
   for (unsigned i = 0; i < 4; ++i) number |= static_cast<uint32_t>(bytes[4 + i]) << (8 * i);
+  const uint32_t elapsed = packet.receivedAt - sentAt;
+  if (bytes[1] != Ping && (bytes[1] != Pong || remote != outstanding || number != sequence ||
+                           packet.size != outstandingSize || elapsed >= TimeoutUs)) return;
   for (unsigned i = Header; i < packet.size; ++i) {
     if (bytes[i] != static_cast<uint8_t>(i ^ number)) return;
   }
@@ -186,9 +204,7 @@ void respond(Datagram &packet) {
     bytes[2] = role;
     bytes[3] = remote;
     esp_now_send(packet.mac, bytes, packet.size);
-  } else if (bytes[1] == Pong && remote == outstanding && number == sequence && packet.size == outstandingSize) {
-    const uint32_t elapsed = packet.receivedAt - sentAt;
-    if (elapsed >= TimeoutUs) return;
+  } else {
     Serial.printf("PONG %s %u bytes rtt=%lu us\n", names[remote], packet.size,
                   static_cast<unsigned long>(elapsed));
     outstanding = Unassigned;
@@ -243,8 +259,14 @@ void RadioProbeBegin() {
     return;
   }
   role = preferences.getUChar("role", Unassigned);
-  incoming = xQueueCreate(QueueDepth, sizeof(Datagram));
-  if (!incoming || !WiFi.mode(WIFI_STA) || esp_wifi_set_ps(WIFI_PS_NONE) != ESP_OK ||
+  incoming = xQueueCreate(QueueDepth, sizeof(uint8_t));
+  available = xQueueCreate(Slots, sizeof(uint8_t));
+  if (!incoming || !available) {
+    Serial.println("ESP-NOW queue initialization failed");
+    return;
+  }
+  for (uint8_t i = 0; i < Slots; ++i) xQueueSend(available, &i, 0);
+  if (!WiFi.mode(WIFI_STA) || esp_wifi_set_ps(WIFI_PS_NONE) != ESP_OK ||
       esp_wifi_set_channel(Channel, WIFI_SECOND_CHAN_NONE) != ESP_OK || esp_now_init() != ESP_OK) {
     Serial.println("ESP-NOW initialization failed");
     return;
@@ -269,18 +291,25 @@ void RadioProbeBegin() {
 }
 
 void RadioProbePoll() {
-  static Datagram packet;
-  for (unsigned i = 0; running && i < QueueDepth && xQueueReceive(incoming, &packet, 0) == pdTRUE; ++i) {
-    respond(packet);
+  // Drain replies already queued at the deadline before declaring a timeout.
+  const bool expired = outstanding < Roles && static_cast<uint32_t>(micros() - sentAt) >= TimeoutUs;
+  if (!running) delay(1);
+  for (unsigned i = 0; running && i < QueueDepth; ++i) {
+    uint8_t slot;
+    // Only the first receive may sleep. A packet wakes the task immediately.
+    const unsigned wait = (i == 0 && !expired && !Serial.available()) ? 1 : 0;
+    if (xQueueReceive(incoming, &slot, wait) != pdTRUE) break;
+    respond(packets[slot]);
+    xQueueSend(available, &slot, 0);
   }
-  if (outstanding < Roles && static_cast<uint32_t>(micros() - sentAt) >= TimeoutUs) {
+  if (expired && outstanding < Roles) {
     Serial.printf("Timeout: %s\n", names[outstanding]);
     outstanding = Unassigned;
   }
   static char line[128];
   static unsigned count = 0;
   static bool overflow = false;
-  while (Serial.available()) {
+  for (unsigned budget = sizeof(line); budget && Serial.available(); --budget) {
     const char value = Serial.read();
     if (value == '\r' || value == '\n') {
       if (overflow) Serial.println("Command too long");

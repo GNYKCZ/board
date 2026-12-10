@@ -34,6 +34,9 @@ Node *current = nullptr;
 uint32_t clockUs = 0;
 std::deque<Packet> outgoing;
 std::vector<Queue *> queues;
+size_t queueBytes = 0;
+void (*onWait)() = nullptr;
+void (*duringSend)() = nullptr;
 SerialModel Serial;
 WifiModel WiFi;
 
@@ -88,6 +91,7 @@ size_t Preferences::putBytes(const char *key, const void *bytes, size_t length) 
 }
 
 uint32_t micros() { return clockUs; }
+void delay(unsigned) { assert(false && "running radio must wake on queue input"); }
 const char *esp_err_to_name(int) { return "MODEL_ERROR"; }
 QueueHandle_t xQueueCreate(unsigned depth, size_t itemSize) {
     auto *queue = new Queue{depth, itemSize, {}};
@@ -99,12 +103,19 @@ int xQueueSend(QueueHandle_t handle, const void *data, unsigned) {
     if (queue.items.size() == queue.depth) return 0;
     const auto *bytes = static_cast<const uint8_t *>(data);
     queue.items.emplace_back(bytes, bytes + queue.itemSize);
+    queueBytes += queue.itemSize;
     return pdTRUE;
 }
-int xQueueReceive(QueueHandle_t handle, void *data, unsigned) {
+int xQueueReceive(QueueHandle_t handle, void *data, unsigned wait) {
     auto &queue = *static_cast<Queue *>(handle);
+    if (queue.items.empty() && wait && onWait) {
+        auto wake = onWait;
+        onWait = nullptr;
+        wake();
+    }
     if (queue.items.empty()) return 0;
     memcpy(data, queue.items.front().data(), queue.itemSize);
+    queueBytes += queue.itemSize;
     queue.items.pop_front();
     return pdTRUE;
 }
@@ -124,6 +135,11 @@ esp_err_t esp_now_add_peer(const esp_now_peer_info_t *peer) {
 esp_err_t esp_now_mod_peer(const esp_now_peer_info_t *peer) { return esp_now_add_peer(peer); }
 esp_err_t esp_now_del_peer(const uint8_t *mac) { current->peers.erase(macOf(mac)); return ESP_OK; }
 esp_err_t esp_now_send(const uint8_t *mac, const uint8_t *bytes, size_t size) {
+    if (duringSend) {
+        auto inject = duringSend;
+        duringSend = nullptr;
+        inject();
+    }
     const auto to = macOf(mac);
     if (!current->peers.count(to)) return -1;
     for (unsigned i = 0; i < 3; ++i) {
@@ -282,9 +298,70 @@ static void checkFaults() {
     puts("Fault cases: invalid length, corrupt body, wrong MAC/key, stale packet, loss and exact deadline passed");
 }
 
+static void checkBurst() {
+    static Packet ping;
+    ping = sendPing(0, 1, 1470);
+    const auto original = ping.bytes;
+    const size_t before = queueBytes;
+    onWait = [] { arrive(ping); };
+    tick(1);
+    assert(!onWait && queueBytes - before == 4); // Two sends and two receives of one index.
+    const auto reply = takePacket();
+    arrive(reply);
+    tick(0);
+    assert(nodes[0].console.find("PONG P1 1470") != std::string::npos);
+
+    // Reuse the SDK's source bytes immediately. Inject a full burst while
+    // esp_now_send still owns a reference to the first reply.
+    arrive(ping);
+    duringSend = [] {
+        for (unsigned n : {8U, 64U, 759U, 1470U, 32U}) {
+            ping.bytes.resize(n);
+            for (unsigned i = 8; i < n; ++i) ping.bytes[i] = static_cast<uint8_t>(i ^ ping.bytes[4]);
+            arrive(ping);
+        }
+        ping.bytes.clear();
+    };
+    tick(1);
+    assert(outgoing.size() == 4); // Poll budget keeps serial and timeout handling live.
+    assert(takePacket().bytes == reply.bytes);
+    tick(1);
+    for (unsigned n : {8U, 64U, 759U, 1470U}) assert(takePacket().bytes.size() == n);
+    assert(outgoing.empty());
+
+    // Also fill the incoming queue with no consumer active. Its rejected
+    // fifth slot must be returned on every overflow.
+    ping.bytes = original;
+    for (unsigned round = 0; round < 32; ++round) {
+        for (unsigned i = 0; i < 5; ++i) arrive(ping);
+        tick(1);
+        for (unsigned i = 0; i < 4; ++i) assert(takePacket().bytes == reply.bytes);
+        assert(outgoing.empty());
+    }
+    command(1, "status");
+    assert(nodes[1].console.find("rx_queue_drops=33\n") != std::string::npos);
+    assert(replyTo(ping).bytes == reply.bytes);
+    for (const auto *q : queues) {
+        assert(q->itemSize == 1);
+        if (q->depth == 4) {
+            assert(q->items.empty());
+        } else {
+            assert(q->depth == 5 && q->items.size() == 5);
+            unsigned mask = 0;
+            for (const auto &item : q->items) {
+                assert(item.front() < 5);
+                mask |= 1U << item.front();
+            }
+            assert(mask == 31U);
+        }
+    }
+    puts("Queue wake, 4 copied index bytes, concurrent burst, 33 counted drops and recovery passed");
+}
+
 int main() {
     setupNodes();
     checkPairs();
     checkFaults();
+    checkBurst();
     for (auto *q : queues) delete q;
 }

@@ -121,6 +121,9 @@ int BridgeSPI_Init(enum BridgeBoard board)
     configure_ready_edge();
     link.spi->CR1 |= SPI_CR1_MSTR | SPI_CR1_SSM | SPI_CR1_SSI;  /* Mode 0, 8 bits, MSB first. */
     BridgeSPI_Stop();
+    /* Dedicated channels retain CPAR across disable, completion and fault recovery. */
+    link.rx_dma->CPAR = (uint32_t)(uintptr_t)&link.spi->DR;
+    link.tx_dma->CPAR = (uint32_t)(uintptr_t)&link.spi->DR;
     return 0;
 }
 
@@ -143,8 +146,6 @@ int BridgeSPI_Start(const uint8_t *tx, uint8_t *rx, size_t length, uint16_t now,
     }
 
     DMA1->IFCR = 0xffU << dma_shift();
-    link.rx_dma->CPAR = (uint32_t)(uintptr_t)&link.spi->DR;
-    link.tx_dma->CPAR = (uint32_t)(uintptr_t)&link.spi->DR;
     link.rx_dma->CMAR = (uint32_t)(uintptr_t)rx;
     link.tx_dma->CMAR = (uint32_t)(uintptr_t)tx;
     link.rx_dma->CNDTR = link.tx_dma->CNDTR = (uint16_t)length;

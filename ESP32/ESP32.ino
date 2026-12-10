@@ -19,11 +19,12 @@ void spiArmed(spi_slave_transaction_t *) { gpio_set_level(Ready, 1); }
 void spiFinished(spi_slave_transaction_t *) { gpio_set_level(Ready, 0); }
 
 void spiEcho(void *) {
+  spi_slave_transaction_t transfer = {};
+  transfer.length = FrameBytes * 8;
+  uint8_t *tx = spiTx, *rx = spiRx;
   for (;;) {
-    spi_slave_transaction_t transfer = {};
-    transfer.length = FrameBytes * 8;
-    transfer.tx_buffer = spiTx;
-    transfer.rx_buffer = spiRx;
+    transfer.tx_buffer = tx;
+    transfer.rx_buffer = rx;
     const esp_err_t result = spi_slave_transmit(SPI2_HOST, &transfer, portMAX_DELAY);
     if (result != ESP_OK) {
       gpio_set_level(Ready, 0);
@@ -31,7 +32,7 @@ void spiEcho(void *) {
       vTaskDelete(nullptr);
       return;
     }
-    SpiEchoPrepareReply(spiTx, spiRx, transfer.trans_len);
+    SpiEchoRotate(&tx, &rx, transfer.trans_len);
   }
 }
 
@@ -74,5 +75,4 @@ void setup() {
 
 void loop() {
   RadioProbePoll();
-  delay(1);
 }

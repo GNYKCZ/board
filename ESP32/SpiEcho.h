@@ -6,14 +6,15 @@
 
 enum { SPI_ECHO_BYTES = 64, SPI_ECHO_REQUEST = 0xa7 };
 
-static inline void SpiEchoPrepareReply(uint8_t tx[SPI_ECHO_BYTES],
-                                       const uint8_t rx[SPI_ECHO_BYTES], size_t received_bits)
+/* Call only after DMA returns both buffers. The received frame is the next reply. */
+static inline void SpiEchoRotate(uint8_t **tx, uint8_t **rx, size_t received_bits)
 {
-    if (received_bits == SPI_ECHO_BYTES * 8U && rx[0] == SPI_ECHO_REQUEST) {
-        memcpy(tx, rx, SPI_ECHO_BYTES);
-    } else {
-        memset(tx, 0, SPI_ECHO_BYTES);
+    uint8_t *received = *rx;
+    if (received_bits != SPI_ECHO_BYTES * 8U || received[0] != SPI_ECHO_REQUEST) {
+        memset(received, 0, SPI_ECHO_BYTES);
     }
+    *rx = *tx;
+    *tx = received;
 }
 
 #endif

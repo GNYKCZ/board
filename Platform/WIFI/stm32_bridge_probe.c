@@ -1,6 +1,6 @@
 #include "stm32f10x.h"
 #include "stm32_bridge.h"
-#include <string.h>
+#include "bridge_echo_probe.h"
 
 #if BRIDGE_PROBE_ROLE == 0
 #include "spi1_m.h"
@@ -13,7 +13,6 @@ void SPI1_IRQHandler(void) { GmErrorIRQ(); }
 /* Inspect over SWD. A status of 2 is success; negative values indicate failure. */
 volatile int g_bridge_probe_status;
 volatile unsigned g_bridge_probe_completed;
-static uint8_t request[64], response[64], readback[64];
 
 void assert_failed(uint8_t *file, uint32_t line)
 {
@@ -26,13 +25,18 @@ void assert_failed(uint8_t *file, uint32_t line)
 
 uint16_t Timebase_Microseconds(void) { return (uint16_t)TIM2->CNT; }
 
-static int transfer(const uint8_t *tx)
+static int transfer(const uint8_t *tx, uint8_t *response)
 {
+#if BRIDGE_PROBE_ROLE == 0
+    /* The preceding reply has been verified. Reuse its buffer to drain M. */
+    (void)GmTake(response);
+#endif
     uint16_t began = Timebase_Microseconds();
     int started;
     do {
-        started = BridgeSPI_Start(tx, response, sizeof(response), Timebase_Microseconds(), 1000U);
-        if ((uint16_t)(Timebase_Microseconds() - began) >= 20000U) { return -1; }
+        const uint16_t now = Timebase_Microseconds();
+        if ((uint16_t)(now - began) >= 20000U) { return -1; }
+        started = BridgeSPI_Start(tx, response, PROBE_BYTES, now, 1000U);
     } while (!started);
     if (started < 0) { return -1; }
 
@@ -56,20 +60,7 @@ static int run_probe(void)
     if (GmInit() != 0) { return -2; }
 #endif
     g_bridge_probe_status = 1;
-    for (unsigned round = 0; round < 4096U; ++round) {
-        request[0] = 0xa7U;
-        request[1] = (uint8_t)round;
-        request[2] = (uint8_t)(round >> 8);
-        memset(request+3, (int)(round ^ 0x5aU), sizeof(request)-3U);
-        if (transfer(request) != 0 || transfer(readback) != 0) { return -3; }
-        if (memcmp(request, response, sizeof(request)) != 0) { return -4; }
-        g_bridge_probe_completed = round + 1U;
-#if BRIDGE_PROBE_ROLE == 0
-        /* Drain any incoming M frames while leaving RESULT_READY inactive. */
-        (void)GmTake(response);
-#endif
-    }
-    return 2;
+    return BridgeEchoRun(transfer, &g_bridge_probe_completed);
 }
 
 int main(void)

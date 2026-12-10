@@ -53,6 +53,7 @@ struct Preferences {
 extern SerialModel Serial;
 extern WifiModel WiFi;
 uint32_t micros();
+void delay(unsigned);
 const char *esp_err_to_name(int);
 QueueHandle_t xQueueCreate(unsigned, size_t);
 int xQueueSend(QueueHandle_t, const void *, unsigned);
