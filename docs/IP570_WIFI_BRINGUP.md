@@ -31,7 +31,9 @@
 python -X utf8 tests/wifi_sim/build_bridge_probe.py
 ```
 
-该命令执行寄存器模型并生成 `tests/Build/wifi_registers/{G,P1,P2}/*-WifiBridgeCheck.hex`。可用 `--host-only` 只跑寄存器测试。模型基于 STM32F103 的设备头文件，每角色模拟 4096 个往返回显、8192 笔 SPI DMA 事务，另查 READY 拒发、CS 建立、DMA 收尾、16 位计时回卷、SPI/DMA 故障与超时后的停止。对端回显及硬件标志由模型注入。
+该命令执行寄存器模型并生成 `tests/Build/wifi_registers/{G,P1,P2}/*-WifiBridgeCheck.hex`。可用 `--host-only` 只跑寄存器测试。模型基于 STM32F103 的设备头文件，每角色模拟 4096 个往返回显、8192 笔 SPI DMA 事务，另查 READY 拒发、CS 建立、DMA 收尾、16 位计时回卷、SPI/DMA 故障与超时后的停止。模型运行与 Arduino 相同的回显函数，由模型注入对端 GPIO、DMA 和 SPI 寄存器标志。
+
+STM32 每次读到 READY 高并启用传输后，必须先观察该信号拉低才接受下一次 READY。PA8/PB0 的下降沿锁存在 EXTI 挂起位，短低脉冲也能在下一次轮询消费，且保留 G–M 的 EXTI4 配置。CS 建立时间从拉低后的首次轮询开始计，等待至少 2 µs 才开启 SPI DMA 请求。上板仍需用逻辑分析仪核对两端 READY、电平、CS 和 SCLK。 [STM32F103 参考手册](https://www.st.com/resource/en/reference_manual/rm0008-stm32f103xx-advanced-armbased-32bit-mcus-stmicroelectronics.pdf#page=213) · [ESP32-S3 SPI 握手](https://docs.espressif.com/projects/esp-idf/en/stable/esp32s3/api-reference/peripherals/spi_slave.html)
 
 ESP32 对端可用 `ESP32/ESP32.ino`，或在 ESP-IDF 5.5 环境下编译 `Platform/WIFI/esp32_probe`。两者都用 READY 和 SPI DMA 将每个 64 字节请求在下一笔传输返回。用 SWD 观察 STM32 的 `g_bridge_probe_completed` 和 `g_bridge_probe_status`，完整通过时分别为 4096 和 2。这个联调目标用于验证本地物理接线和方向，实际三链路 ESP-NOW 的业务转发以及 G/P1/P2 的生产控制状态机仍需接入。
 

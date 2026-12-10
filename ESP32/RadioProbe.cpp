@@ -15,6 +15,8 @@ constexpr uint8_t Signature = 0xd1;
 constexpr uint8_t Ping = 1;
 constexpr uint8_t Pong = 2;
 constexpr unsigned Header = 8;
+constexpr unsigned QueueDepth = 4;
+constexpr uint32_t TimeoutUs = 1000000UL;
 #ifdef ESP_NOW_MAX_DATA_LEN_V2
 constexpr unsigned Capacity = ESP_NOW_MAX_DATA_LEN_V2;
 #else
@@ -27,6 +29,7 @@ struct Peer {
 };
 
 struct Datagram {
+  uint32_t receivedAt;
   uint8_t mac[6];
   uint16_t size;
   uint8_t bytes[Capacity];
@@ -117,6 +120,7 @@ void enqueue(const uint8_t *mac, const uint8_t *bytes, int size) {
   if (!mac || !bytes || size < static_cast<int>(Header) || size > static_cast<int>(Capacity)) return;
   // ESP-NOW invokes RX callbacks sequentially on its Wi-Fi task.
   static Datagram packet;
+  packet.receivedAt = micros();
   memcpy(packet.mac, mac, sizeof(packet.mac));
   packet.size = size;
   memcpy(packet.bytes, bytes, size);
@@ -183,8 +187,10 @@ void respond(Datagram &packet) {
     bytes[3] = remote;
     esp_now_send(packet.mac, bytes, packet.size);
   } else if (bytes[1] == Pong && remote == outstanding && number == sequence && packet.size == outstandingSize) {
+    const uint32_t elapsed = packet.receivedAt - sentAt;
+    if (elapsed >= TimeoutUs) return;
     Serial.printf("PONG %s %u bytes rtt=%lu us\n", names[remote], packet.size,
-                  static_cast<unsigned long>(micros() - sentAt));
+                  static_cast<unsigned long>(elapsed));
     outstanding = Unassigned;
   }
 }
@@ -237,7 +243,7 @@ void RadioProbeBegin() {
     return;
   }
   role = preferences.getUChar("role", Unassigned);
-  incoming = xQueueCreate(4, sizeof(Datagram));
+  incoming = xQueueCreate(QueueDepth, sizeof(Datagram));
   if (!incoming || !WiFi.mode(WIFI_STA) || esp_wifi_set_ps(WIFI_PS_NONE) != ESP_OK ||
       esp_wifi_set_channel(Channel, WIFI_SECOND_CHAN_NONE) != ESP_OK || esp_now_init() != ESP_OK) {
     Serial.println("ESP-NOW initialization failed");
@@ -245,6 +251,7 @@ void RadioProbeBegin() {
   }
   uint8_t pmk[ESP_NOW_KEY_LEN];
   esp_fill_random(pmk, sizeof(pmk));
+  esp_fill_random(&sequence, sizeof(sequence));
   if (esp_now_set_pmk(pmk) != ESP_OK || esp_now_register_recv_cb(onReceive) != ESP_OK) {
     esp_now_deinit();
     Serial.println("ESP-NOW peer initialization failed");
@@ -263,8 +270,10 @@ void RadioProbeBegin() {
 
 void RadioProbePoll() {
   static Datagram packet;
-  while (running && xQueueReceive(incoming, &packet, 0) == pdTRUE) respond(packet);
-  if (outstanding < Roles && static_cast<uint32_t>(micros() - sentAt) >= 1000000UL) {
+  for (unsigned i = 0; running && i < QueueDepth && xQueueReceive(incoming, &packet, 0) == pdTRUE; ++i) {
+    respond(packet);
+  }
+  if (outstanding < Roles && static_cast<uint32_t>(micros() - sentAt) >= TimeoutUs) {
     Serial.printf("Timeout: %s\n", names[outstanding]);
     outstanding = Unassigned;
   }

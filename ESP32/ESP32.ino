@@ -1,5 +1,6 @@
 #include <Arduino.h>
 #include "RadioProbe.h"
+#include "SpiEcho.h"
 #include "driver/gpio.h"
 #include "driver/spi_slave.h"
 #include "esp_attr.h"
@@ -10,7 +11,7 @@
 
 namespace {
 constexpr gpio_num_t Ready = GPIO_NUM_4;
-constexpr size_t FrameBytes = 64;
+constexpr size_t FrameBytes = SPI_ECHO_BYTES;
 DMA_ATTR uint8_t spiRx[FrameBytes];
 DMA_ATTR uint8_t spiTx[FrameBytes];
 
@@ -30,11 +31,7 @@ void spiEcho(void *) {
       vTaskDelete(nullptr);
       return;
     }
-    if (transfer.trans_len == FrameBytes * 8 && spiRx[0] == 0xa7) {
-      memcpy(spiTx, spiRx, FrameBytes);
-    } else {
-      memset(spiTx, 0, FrameBytes);
-    }
+    SpiEchoPrepareReply(spiTx, spiRx, transfer.trans_len);
   }
 }
 

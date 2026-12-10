@@ -8,14 +8,16 @@
 enum { GPIO_FLOATING = 4, GPIO_PULL = 8, GPIO_OUT_10MHZ = 1, GPIO_AF_10MHZ = 9 };
 enum { DMA_ENABLE = 1U, DMA_MEMORY_INC = 1U << 7, DMA_TO_DEVICE = 1U << 4,
        DMA_PRIORITY_HIGH = 2U << 12 };
+enum BridgePhase { BRIDGE_CLOCKING, BRIDGE_CAPTURE_CS_TIME, BRIDGE_WAIT_CS_SETUP };
 
 typedef struct {
     SPI_TypeDef *spi;
     DMA_Channel_TypeDef *rx_dma, *tx_dma;
     GPIO_TypeDef *cs_port, *ready_port;
     unsigned cs_pin, ready_pin, rx_channel;
-    unsigned cs_setup_pending;
-    uint16_t started, timeout;
+    enum BridgePhase phase;
+    unsigned need_ready_fall;
+    uint16_t started, selected, timeout;
     enum BridgeState state;
 } BridgeSPI;
 
@@ -29,6 +31,31 @@ static void configure_pin(GPIO_TypeDef *port, unsigned pin, unsigned mode)
 }
 
 static unsigned dma_shift(void) { return 4U * (link.rx_channel - 1U); }
+static uint32_t ready_mask(void) { return 1U << link.ready_pin; }
+
+static void clear_ready_fall(void)
+{
+#ifdef BRIDGE_REGISTER_MODEL
+    EXTI->PR &= ~ready_mask(); /* Emulate write-one-to-clear in RAM. */
+#else
+    EXTI->PR = ready_mask();
+#endif
+}
+
+static void configure_ready_edge(void)
+{
+    const unsigned shift = (link.ready_pin & 3U) * 4U;
+    const unsigned index = link.ready_pin / 4U;
+    const unsigned port = link.ready_port == GPIOB ? 1U : 0U;
+    const uint32_t mask = ready_mask();
+    EXTI->IMR &= ~mask;
+    EXTI->EMR &= ~mask;
+    AFIO->EXTICR[index] = (AFIO->EXTICR[index] & ~(15U << shift)) | (port << shift);
+    EXTI->RTSR &= ~mask;
+    EXTI->FTSR |= mask;
+    clear_ready_fall();
+    link.need_ready_fall = 0U;
+}
 
 static void deselect(void)
 {
@@ -91,6 +118,7 @@ int BridgeSPI_Init(enum BridgeBoard board)
     configure_pin(link.cs_port, link.cs_pin, GPIO_OUT_10MHZ);
     link.ready_port->BRR = 1U << link.ready_pin;
     configure_pin(link.ready_port, link.ready_pin, GPIO_PULL);
+    configure_ready_edge();
     link.spi->CR1 |= SPI_CR1_MSTR | SPI_CR1_SSM | SPI_CR1_SSI;  /* Mode 0, 8 bits, MSB first. */
     BridgeSPI_Stop();
     return 0;
@@ -100,7 +128,19 @@ int BridgeSPI_Start(const uint8_t *tx, uint8_t *rx, size_t length, uint16_t now,
 {
     if (!link.spi || link.state == BRIDGE_BUSY || link.state == BRIDGE_FAULT || !tx || !rx || tx == rx || !length ||
         (length & 3U) || length > UINT16_MAX || !timeout_us || timeout_us >= 32768U) { return -1; }
-    if (!(link.ready_port->IDR & (1U << link.ready_pin))) { return 0; }
+    const uint32_t mask = ready_mask();
+    if (!(link.ready_port->IDR & mask)) {
+        link.need_ready_fall = 0U;
+        return 0;
+    }
+    /* READY can stay high until the ESP task observes the previous CS release.
+     * A short intervening low pulse is captured in EXTI even between polls. */
+    if (link.need_ready_fall && !(EXTI->PR & mask)) { return 0; }
+    clear_ready_fall();
+    if (!(link.ready_port->IDR & mask)) {
+        link.need_ready_fall = 0U;
+        return 0;
+    }
 
     DMA1->IFCR = 0xffU << dma_shift();
     link.rx_dma->CPAR = (uint32_t)(uintptr_t)&link.spi->DR;
@@ -111,7 +151,8 @@ int BridgeSPI_Start(const uint8_t *tx, uint8_t *rx, size_t length, uint16_t now,
     link.started = now;
     link.timeout = timeout_us;
     link.state = BRIDGE_BUSY;
-    link.cs_setup_pending = 1U;
+    link.need_ready_fall = 1U;
+    link.phase = BRIDGE_CAPTURE_CS_TIME;
     link.spi->CR1 |= SPI_CR1_SPE;
     link.cs_port->BRR = 1U << link.cs_pin;
     link.rx_dma->CCR = DMA_ENABLE | DMA_MEMORY_INC | DMA_PRIORITY_HIGH;
@@ -129,9 +170,13 @@ enum BridgeState BridgeSPI_Poll(uint16_t now)
         (status & (SPI_SR_OVR | SPI_SR_MODF))) {
         link.state = BRIDGE_FAULT;
         quiesce();
-    } else if (link.cs_setup_pending) {
-        if (age >= 2U) {
-            link.cs_setup_pending = 0U;
+    } else if (link.phase == BRIDGE_CAPTURE_CS_TIME) {
+        /* The first poll timestamp is taken after Start asserted CS. */
+        link.selected = now;
+        link.phase = BRIDGE_WAIT_CS_SETUP;
+    } else if (link.phase == BRIDGE_WAIT_CS_SETUP) {
+        if ((uint16_t)(now - link.selected) >= 2U) {
+            link.phase = BRIDGE_CLOCKING;
             link.spi->CR2 = SPI_CR2_RXDMAEN | SPI_CR2_TXDMAEN;
         }
     } else if ((flags & 0x22U) == 0x22U && !link.rx_dma->CNDTR && !link.tx_dma->CNDTR &&
@@ -145,6 +190,6 @@ enum BridgeState BridgeSPI_Poll(uint16_t now)
 void BridgeSPI_Stop(void)
 {
     if (link.spi) { quiesce(); }
-    link.cs_setup_pending = 0U;
+    link.phase = BRIDGE_CLOCKING;
     link.state = BRIDGE_IDLE;
 }
