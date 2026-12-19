@@ -55,6 +55,8 @@ static struct {
 #if !SC_DRIVE_NO_CORRECTION
     uint8_t drive_share[CLIENT_DRIVE_CORRECTION_BYTES];
     unsigned drive_share_pending;
+    FieldElement drive_masks[SC_STATE];
+    uint64_t mask_epoch, mask_step;
 #endif
 #if GW_ENABLE_MOTOR_SPI
     uint8_t queued_permit[WIRE_P2_COMPACT_OVERHEAD];
@@ -232,6 +234,8 @@ static void clear_sensitive(void)
 #if !SC_DRIVE_NO_CORRECTION
     business.drive_share_pending = 0U;
     wipe(business.drive_share, sizeof(business.drive_share));
+    wipe(business.drive_masks, sizeof(business.drive_masks));
+    business.mask_epoch = business.mask_step = 0U;
 #endif
 #if GW_ENABLE_MOTOR_SPI
     business.permit_queued = 0U;
@@ -431,6 +435,26 @@ int Gateway_ConfirmApplied(uint64_t step, int accepted, uint32_t now)
 }
 
 #if THREE_BOARD_IP570_DRIVE && GW_ENABLE_MOTOR_SPI
+#if THREE_BOARD_IP570_STATE3 && !SC_DRIVE_NO_CORRECTION
+/* M has read the result. Only the next step and boot epoch are needed for
+ * these masks. State correction still waits for validated applied feedback. */
+int Gateway_PrepareDriveMasks(uint64_t step, uint64_t epoch, uint32_t now)
+{
+    if (business.state != GW_FLOW_APPLY) { return -1; }
+    if (expired(now)) { return business_fail(GW_BUS_TIMEOUT, now); }
+    if (!business.output_taken || !epoch || step != business.output_step || business.mask_epoch != 0U) {
+        return business_fail(GW_BUS_SEQUENCE, now);
+    }
+    if (business.round.step == business.session.end_step) { return 0; }
+    if (client_drive_masks(business.drive_masks, drive_correction_seed, epoch, business.round.step) != 0) {
+        return business_fail(GW_BUS_MATERIAL, now);
+    }
+    business.mask_step = business.round.step;
+    business.mask_epoch = epoch;
+    return 0;
+}
+#endif
+
 int Gateway_ConfirmDriveApplied(uint64_t step, uint64_t epoch, int32_t delta_q16, int32_t r_delta_q16, uint32_t now)
 {
 #if SC_DRIVE_NO_CORRECTION
@@ -448,12 +472,22 @@ int Gateway_ConfirmDriveApplied(uint64_t step, uint64_t epoch, int32_t delta_q16
             client_drive_ack_encode(business.links[GW_PORT_P1].request.tx,
                                     business.round.step,epoch)!=0) { return business_fail(GW_BUS_LINK, now); }
         {
-            FieldElement shares[SC_STATE];
+            FieldElement *shares=business.drive_masks;
             int32_t correction[4];
             unsigned i;
             int status=-1;
             client_drive_state_correction(delta_q16,r_delta_q16,correction);
-            if (client_drive_masks(shares,drive_correction_seed,epoch,business.round.step)==0) {
+            if (business.mask_epoch != 0U) {
+                if (business.mask_epoch != epoch || business.mask_step != business.round.step) {
+                    return business_fail(GW_BUS_SEQUENCE, now);
+                }
+                status=0;
+            } else {
+                /* Other callers may not have an explicit MR_READ event. */
+                status=client_drive_masks(shares,drive_correction_seed,epoch,business.round.step);
+            }
+            if (status==0) {
+                status=-1;
                 for (i=0U;i<SC_STATE;++i) {
                     FieldElement value;
                     if (field_from_i64(&value,correction[i])!=FIELD_OK ||
@@ -463,7 +497,8 @@ int Gateway_ConfirmDriveApplied(uint64_t step, uint64_t epoch, int32_t delta_q16
                     status=client_drive_share_encode(business.drive_share,business.round.step,epoch,shares);
                 }
             }
-            wipe(shares,sizeof(shares));
+            wipe(shares,sizeof(business.drive_masks));
+            business.mask_epoch=business.mask_step=0U;
             wipe(correction,sizeof(correction));
             if (status!=0) { return business_fail(GW_BUS_MATERIAL,now); }
             business.drive_share_pending=1U;
@@ -727,13 +762,15 @@ static int next_round_ready(void)
 static int business_poll(uint32_t now)
 {
     int work = 0;
+    enum { MAX_TRANSITIONS = 4 };
     unsigned transition;
     if (expired(now)) { business_fail(GW_BUS_TIMEOUT, now); return 0; }
     /* Drain a bounded number of event transitions. P1 is always consumed before
      * P2 maintenance, and publishing never waits for the refill target. */
-    for (transition = 0U; transition < 4U; ++transition) {
+    for (transition = 0U; transition < MAX_TRANSITIONS; ++transition) {
         unsigned completions;
-        work |= business.driver.poll(business.driver.context, now);
+        int progress = business.driver.poll(business.driver.context, now);
+        work |= progress;
         if (business.state == GW_FLOW_FAULT) { return 0; }
         completions = (business.links[GW_PORT_P1].pending && business.links[GW_PORT_P1].completed) ||
                       (business.links[GW_PORT_P2].pending && business.links[GW_PORT_P2].completed);
@@ -760,7 +797,14 @@ static int business_poll(uint32_t now)
             if (status < 0) { return 0; }
             work |= status;
         }
-        if (!completions) { break; }
+        /* Return to the transport before a dealer slice can stretch CS setup
+         * or delay a just-queued transfer. Never skip processing completions. */
+        if (progress == GW_LINK_URGENT) {
+            if (transition + 1U == MAX_TRANSITIONS) { return 1; }
+            continue;
+        }
+        if (!completions && (!business.links[GW_PORT_P2].pending ||
+                             business.links[GW_PORT_P2].acquired)) { break; }
     }
     if (!business.round.active && !business.round.prepared && business.round.step < business.session.end_step) {
         uint32_t started_cycle = RuntimeClock_Cycles();

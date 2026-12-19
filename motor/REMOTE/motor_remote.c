@@ -1,6 +1,7 @@
 /* Last modified: 2026-11-08 21:08:33 UTC+8. */
 #include "stm32f10x.h"
 #include "motor_remote.h"
+#include "../../Common/live52_links.h"
 #include <string.h>
 #if THREE_BOARD_IP570_DRIVE
 #include <stdio.h>
@@ -52,6 +53,8 @@ static MrAdcWindow adc_tail[MR_RECORD_STEPS], adc_peaks[2][MR_ADC_PEAKS];
 static unsigned adc_rows, adc_events[2];
 static uint8_t adc_dump;
 static char adc_line[320];
+/* Outside g_mr to preserve the binary dump format. */
+static uint32_t max_checked_us, checked_row;
 static unsigned adc_line_pos, adc_line_len;
 static struct {
     uint64_t session;
@@ -476,7 +479,7 @@ int MrInit(void)
     TIM2->CR1=0; TIM2->PSC=71; TIM2->ARR=65535;
     TIM2->EGR=1; TIM2->CNT=0; TIM2->SR=0; TIM2->DIER=0; TIM2->CR1=1;
 #if !IP570_LOCAL_EXPERIMENT
-    SPI1->CR1=(1U<<9)|(1U<<8)|(4U<<3)|(1U<<2)|(1U<<6);
+    SPI1->CR1=(1U<<9)|(1U<<8)|(LIVE52_MOTOR_BR<<3)|(1U<<2)|(1U<<6);
     DMA1_Channel2->CPAR=(uint32_t)&SPI1->DR;
     DMA1_Channel3->CPAR=(uint32_t)&SPI1->DR;
 #else
@@ -928,6 +931,17 @@ static void timing_dump_poll(void)
         unsigned sampled=g_mr.session && g_mr.ticks && row && row<=MR_MAX_STEPS;
         unsigned read_seen=sampled && timing.read_row==row;
         adc_line_pos=0;
+#if MR_LONG_RUN
+        if (adc_dump==6U) {
+            adc_line_len=(unsigned)snprintf(adc_line,sizeof(adc_line),
+                "MT RT links=%u hi=%lu lo=%lu n=%lu checked_us=%lu row=%lu ack_us=%lu boundary_us=%lu fault=%lu\n",
+                (unsigned)LIVE52_FAST_LINKS,(unsigned long)(g_mr.session>>32),
+                (unsigned long)(uint32_t)g_mr.session,(unsigned long)g_mr.count,
+                (unsigned long)max_checked_us,(unsigned long)checked_row,
+                (unsigned long)g_mr.max_ack_us,(unsigned long)g_mr.max_boundary_us,(unsigned long)g_mr.fault);
+            adc_dump=5U;
+        } else
+#endif
         if (adc_dump==3U) {
             unsigned matched=timing.start_seen && timing.start_seq &&
                 (timing.start_seq==timing.first_preview || timing.start_seq==timing.last_preview) &&
@@ -986,6 +1000,12 @@ static void dump_poll(void)
             (g_mr.state==MR_FAULT || g_mr.state==MR_DONE)) {
             adc_dump=1; dump_index=0; adc_line_pos=adc_line_len=0;
         }
+#if MR_LONG_RUN
+        if (value=='J' && !adc_dump && !dump_active &&
+            (g_mr.state==MR_FAULT || g_mr.state==MR_DONE)) {
+            adc_dump=6U; adc_line_pos=adc_line_len=0;
+        }
+#endif
         if (value=='T' && !adc_dump && !dump_active &&
             (g_mr.state==MR_FAULT || g_mr.state==MR_DONE)) {
             adc_dump=3U; adc_line_pos=adc_line_len=0;
@@ -1299,6 +1319,7 @@ void MrPoll(void)
                     dump_active=0;
 #endif
 #if THREE_BOARD_IP570_DRIVE
+                    max_checked_us=checked_row=0;
                     adc_rows=adc_events[0]=adc_events[1]=0;
 #endif
                     step=0; spi_done=0; boundary_done=0;
@@ -1444,13 +1465,16 @@ void MrPoll(void)
                 key=__get_PRIMASK(); __disable_irq();
                 if (g_mr.state==MR_READ_RESULT) {
 #if THREE_BOARD_IP570_DRIVE
+                    unsigned checked;
                     if (!IP570_SCHEDULE_REPLAY) { pending_pwm=MrDrivePwm(u,CURRENT_RECORD.supply_mv); }
-                    if (elapsed(CURRENT_RECORD.sample_tick)>=MR_COMMAND_DEADLINE_US) {
+                    checked=elapsed(CURRENT_RECORD.sample_tick);
+                    if (checked>=MR_COMMAND_DEADLINE_US) {
                         stop(MR_COMMAND_TIMEOUT);
                     } else {
                         g_mr.state=MR_WAIT_APPLY;
                         TIM2->CCR1=(uint16_t)(CURRENT_RECORD.sample_tick+MR_APPLY_US);
                         TIM2->SR=0xfffdU;
+                        if (checked>max_checked_us) { max_checked_us=checked; checked_row=step+1U; }
                     }
 #else
                     g_mr.state=MR_WAIT_BOUNDARY;

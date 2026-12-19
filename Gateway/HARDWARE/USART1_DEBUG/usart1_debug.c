@@ -15,6 +15,9 @@
 #include "hardware_links.h"
 #endif
 static unsigned motor_manual;
+#if THREE_BOARD_IP570_DRIVE
+static unsigned budget_manual;
+#endif
 #endif
 
 int USART1Debug_Init(void)
@@ -538,6 +541,7 @@ void USART1Debug_Poll(void)
             }
 #endif
 #if THREE_BOARD_IP570_DRIVE
+            if (command=='j' && !Records_ExportBusy()) { budget_manual=1U; }
             if (command=='t' && !Records_ExportBusy()) { timing_manual=3U; }
             if (command=='b' && !Records_ExportBusy() && !g_motor_test.ready &&
                 g_motor_test.phase==0U) { startup_manual=1U; }
@@ -566,7 +570,25 @@ void USART1Debug_Poll(void)
         } else
 #endif
 #if GW_ENABLE_MOTOR_SPI && THREE_BOARD_IP570_DRIVE
-        if (timing_manual) { make_timing(); }
+        if (budget_manual) {
+            const MotorBudget *b=&g_motor_budget;
+            sent=length=0U; budget_manual=0U;
+            text("RT links="); number(LIVE52_FAST_LINKS);
+            text(" hi="); number((uint32_t)(g_motor_test.session>>32));
+            text(" lo="); number((uint32_t)g_motor_test.session);
+            text(" done="); number(g_motor_test.terminal_done);
+            text(" n="); number(b->commands);
+            text(" cmd_max_us="); number(b->max_command_us);
+            text(" cmd_row="); number(b->command_row);
+            text(" prep_max_us="); number(b->max_prepare_us);
+            text(" prep_row="); number(b->prepare_row);
+            text(" gaps="); number(b->gaps);
+            text(" gap_min_us="); number(b->min_gap_us);
+            text(" gap_row="); number(b->gap_row);
+            text(" missing="); number(b->missing);
+            end_line();
+        }
+        else if (timing_manual) { make_timing(); }
         else if (startup_manual) {
             GatewayBootIssue issue=GatewayLinks_BootIssue();
             GatewayBootIssue lost=GatewayLinks_FirstReadyLoss();

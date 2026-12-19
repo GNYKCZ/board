@@ -60,7 +60,7 @@ int wire_encode(uint8_t *out, size_t capacity, size_t *length, WireRole sender,
         step >>= 8;
     }
     for (i = 0U; i < count; ++i) {
-        (void)field_to_bytes_be(out + WIRE_HEADER_BYTES + i * FIELD_BYTES, &values[i]);
+        p255_encode(out + WIRE_HEADER_BYTES + i * FIELD_BYTES, &values[i]);
     }
     *length = total;
     return 0;

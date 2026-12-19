@@ -56,7 +56,7 @@ int SPI2P2_Init(void)
     const IRQn_Type irqs[] = {DMA1_Channel4_IRQn, DMA1_Channel5_IRQn, SPI2_IRQn, GW_P2_READY_IRQ};
     unsigned i;
     RCC_GetClocksFreq(&clocks);
-    if (clocks.PCLK1_Frequency != 36000000U || GW_SPI2_HZ != 2250000U) { return -1; }
+    if (clocks.PCLK1_Frequency != 36000000U || GW_SPI2_HZ != (clocks.PCLK1_Frequency >> (LIVE52_P2_BR + 1U))) { return -1; }
     RCC_APB2PeriphClockCmd(RCC_APB2Periph_GPIOA | RCC_APB2Periph_GPIOB | RCC_APB2Periph_AFIO, ENABLE);
     RCC_APB1PeriphClockCmd(RCC_APB1Periph_SPI2, ENABLE);
     RCC_AHBPeriphClockCmd(RCC_AHBPeriph_DMA1, ENABLE);
@@ -75,10 +75,10 @@ int SPI2P2_Init(void)
     SPI_StructInit(&spi);
     spi.SPI_Mode = SPI_Mode_Master;
     spi.SPI_NSS = SPI_NSS_Soft;
-    spi.SPI_BaudRatePrescaler = SPI_BaudRatePrescaler_16;
+    spi.SPI_BaudRatePrescaler = GW_SPI2_PRESCALER;
     SPI_Init(SPI2, &spi);
     SPI_NSSInternalSoftwareConfig(SPI2, SPI_NSSInternalSoft_Set);
-    if (SPI2->CR1 != (SPI_Mode_Master | SPI_NSS_Soft | SPI_BaudRatePrescaler_16 | SPI_CR1_SSI)) { return -1; }
+    if (SPI2->CR1 != (SPI_Mode_Master | SPI_NSS_Soft | GW_SPI2_PRESCALER | SPI_CR1_SSI)) { return -1; }
     GPIO_EXTILineConfig(GPIO_PortSourceGPIOA, GW_P2_READY_SOURCE);
     EXTI->IMR |= GW_P2_READY_EXTI;
     EXTI->FTSR |= GW_P2_READY_EXTI;

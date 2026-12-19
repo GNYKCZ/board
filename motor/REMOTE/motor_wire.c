@@ -193,12 +193,17 @@ uint64_t MrGet64(const uint8_t *p)
 uint32_t MrCrc(const uint8_t *data, uint32_t length)
 {
     uint32_t c=0xffffffffU;
-    unsigned j;
+    /* Reflected CRC-32, four bits per lookup. Shared by M and G. */
+    static const uint32_t table[16]={
+        0x00000000U,0x1db71064U,0x3b6e20c8U,0x26d930acU,
+        0x76dc4190U,0x6b6b51f4U,0x4db26158U,0x5005713cU,
+        0xedb88320U,0xf00f9344U,0xd6d6a3e8U,0xcb61b38cU,
+        0x9b64c2b0U,0x86d3d2d4U,0xa00ae278U,0xbdbdf21cU
+    };
     while (length--) {
         c ^= *data++;
-        for (j=0; j<8; ++j) {
-            c=(c>>1) ^ ((0U-(c&1U))&0xedb88320U);
-        }
+        c=(c>>4)^table[c&15U];
+        c=(c>>4)^table[c&15U];
     }
     return c^0xffffffffU;
 }

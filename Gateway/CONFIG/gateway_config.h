@@ -1,5 +1,6 @@
 #ifndef GATEWAY_CONFIG_H
 #define GATEWAY_CONFIG_H
+#include "../../Common/live52_links.h"
 
 #ifndef GW_ENABLE_MOTOR_SPI
 #define GW_ENABLE_MOTOR_SPI 0
@@ -62,7 +63,7 @@
 #endif
 
 #if defined(THREE_BOARD_IP570_STATE3) && THREE_BOARD_IP570_STATE3
-#define GW_USART2_BAUD       500000U
+#define GW_USART2_BAUD       LIVE52_BAUD
 #else
 #define GW_USART2_BAUD       250000U
 #endif
@@ -71,7 +72,8 @@
 #define GW_UART_STARTUP_MS   1000U
 #define GW_PUBLIC_PERIOD_MS 25U
 #define GW_PUBLIC_STEPS     24U
-#define GW_SPI2_HZ          2250000U
+#define GW_SPI2_HZ          LIVE52_P2_HZ
+#define GW_SPI2_PRESCALER   (LIVE52_P2_BR << 3)
 #define GW_P2_READY_PIN_NUMBER 8U /* GPIOA: 8 default; 0 keeps the previous wiring. */
 #define GW_SPI2_CS_SETUP_US 2U
 #define GW_LINK_TIMEOUT_MS 500U

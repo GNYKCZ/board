@@ -1,0 +1,125 @@
+"""Compare actual Thumb code from two AXF sets. Requires unicorn and pyelftools."""
+import argparse
+import json
+from pathlib import Path
+import struct
+import random
+import sys
+import zlib
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'Build/benchlib'))
+from elftools.elf.elffile import ELFFile
+from unicorn import Uc, UC_ARCH_ARM, UC_MODE_THUMB, UC_MODE_MCLASS, UC_HOOK_CODE
+from unicorn.arm_const import UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_R0, UC_ARM_REG_SP
+
+RAM = 0x20000000
+FLASH = 0x08000000
+END = FLASH + 0xff00
+A = RAM + 0x1000
+B = A + 0x800
+C = B + 0x800
+D = C + 0x800
+Q = 2**255 - 19
+
+
+class Image:
+    def __init__(self, path):
+        self.cpu = Uc(UC_ARCH_ARM, UC_MODE_THUMB | UC_MODE_MCLASS)
+        self.cpu.mem_map(FLASH, 65536)
+        self.cpu.mem_map(RAM, 20480)
+        with path.open('rb') as f:
+            elf = ELFFile(f)
+            for s in elf.iter_sections():
+                if s['sh_flags'] & 2 and s['sh_type'] == 'SHT_PROGBITS':
+                    self.cpu.mem_write(s['sh_addr'], s.data())
+            self.symbols = {s.name: s['st_value'] for s in elf.get_section_by_name('.symtab').iter_symbols()}
+
+    def count(self, *args):
+        self.instructions += 1
+
+    def call(self, name, *args):
+        self.instructions = 0
+        cpu = self.cpu
+        cpu.reg_write(UC_ARM_REG_SP, RAM + 0x4f00)
+        cpu.reg_write(UC_ARM_REG_LR, END | 1)
+        for i, arg in enumerate(args):
+            if i < 4:
+                cpu.reg_write(UC_ARM_REG_R0 + i, arg)
+            else:
+                cpu.mem_write(RAM + 0x4f00 + 4*(i-4), struct.pack('<I', arg))
+        cpu.emu_start(self.symbols[name] | 1, END, count=2_000_000)
+        assert cpu.reg_read(UC_ARM_REG_PC) == END, name
+        return cpu.reg_read(UC_ARM_REG_R0)
+
+
+def run(path, board):
+    image = Image(path)
+    cpu = image.cpu
+    results = {}
+    rng = random.Random(52)
+
+    def fields(n):
+        return b''.join(rng.randrange(Q).to_bytes(32, 'little') for _ in range(n))
+
+    def save(name, ptr, size):
+        results[name] = image.instructions, bytes(cpu.mem_read(ptr, size))
+
+    if board == 'P1':
+        for test in ('field_self_test', 'wire_self_test'):
+            assert image.call(test) == 0, test
+    cpu.ctl_flush_tb()
+    cpu.hook_add(UC_HOOK_CODE, image.count)
+    if board == 'M':
+        data = rng.randbytes(60)
+        cpu.mem_write(A, data)
+        assert image.call('MrCrc', A, len(data)) == zlib.crc32(data)
+        save('MrCrc(60)', A, 60)
+    elif board == 'P1':
+        cpu.mem_write(B, rng.randbytes(44))
+        assert image.call('wire_chacha_block', A, B, B+32, 1) == 0
+        save('ChaCha20(64)', A, 64)
+        cpu.mem_write(B, fields(2))
+        image.call('p255_acc_add', C, B, B+32)
+        save('p255_acc_add', C, 68)
+        cpu.mem_write(B, fields(1)[::-1])
+        assert image.call('p255_decode', A, B) == 0
+        save('p255_decode', A, 32)
+        image.call('p255_encode', C, A)
+        save('p255_encode', C, 32)
+        # Live52, 4x5 matrix, 3 state and 2 input words. Use the actual
+        # prefix API, then open, bind and finish with deterministic shares.
+        cpu.mem_write(A, bytes(1536))
+        cpu.mem_write(B, fields(23))
+        cpu.mem_write(C, fields(25))
+        cpu.mem_write(D, fields(29))
+        assert image.call('sc_prefix_cached', A, 0, B, B+640, C, C+640, D+1024, 0) == 0
+        save('sc_prefix_cached(NULL)', A, 1200)
+        # Repeat with the current-step matrix prefix cache used in steady state.
+        cpu.mem_write(D+1100, bytes(cpu.mem_read(A+8, 640)))
+        cpu.mem_write(A, bytes(1536))
+        assert image.call('sc_prefix_cached', A, 0, B, B+640, C, C+640, D+1024, D+1100) == 0
+        save('sc_prefix_cached(hit)', A, 1200)
+        assert image.call('sc_open_prefix', A, D) == 0
+        save('sc_open_prefix', A, 1200)
+        assert image.call('sc_bind', A, D+736) == 0
+        assert image.call('sc_suffix', A, D+864, B) == 0
+        assert image.call('sc_finish', A, D, C) == 0
+        save('sc_finish', C, 128)
+    return results
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--links', type=int, default=0, choices=range(16))
+    args = parser.parse_args()
+    base = ROOT / 'firmware/live52-s2'
+    projects = json.loads((base / 'build.json').read_text())['boards']
+    for board in ('M', 'P1'):
+        folder = (ROOT / projects[board]['project']).parent / 'Build' / f'Live52RT{args.links:02d}'
+        old = run(base / f'{board}.axf', board)
+        new = run(folder / f'{board}.axf', board)
+        for name, (before, output) in old.items():
+            after, actual = new[name]
+            assert actual == output, name
+            print(f'{name:24s} {before:7d} -> {after:7d}  {(after/before-1):+.1%}')
