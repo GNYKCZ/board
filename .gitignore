@@ -4,6 +4,8 @@
 **/*.uvguix.*
 **/*.uvoptx
 __pycache__/
+**/DebugConfig/Live52Bench*.dbgconf
+**/RTE/_Live52Bench*/
 **/DebugConfig/Live52RT*.dbgconf
 **/RTE/_Live52RT*/
 /Gateway/PROTOCOL/drive_correction_private.h

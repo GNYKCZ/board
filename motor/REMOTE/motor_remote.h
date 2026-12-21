@@ -124,7 +124,16 @@
 #define MR_PROFILE MR_SENSOR_PROFILE
 #define MR_MAX_STEPS 24U
 #endif
-#if IP570_SCHEDULE_REPLAY
+#ifndef LIVE52_BENCH
+#define LIVE52_BENCH 0
+#endif
+#if LIVE52_BENCH
+#if !THREE_BOARD_IP570_DRIVE || !MR_LONG_RUN || IP570_SCHEDULE_REPLAY || IP570_LOCAL_EXPERIMENT || MR_INPUT_PUBLIC
+#error Bench requires the Live52 four-board scheduling path
+#endif
+/* Reject a mismatched live motor or gateway during the initial handshake. */
+#define MR_WIRE_PROFILE 0x52544230UL
+#elif IP570_SCHEDULE_REPLAY
 #define MR_WIRE_PROFILE (MR_PROFILE ^ (0x80000000UL | (IP570_SCHEDULE_B << 24)))
 #include "ip570_schedule_fixture.h"
 #else

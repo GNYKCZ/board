@@ -655,6 +655,12 @@ void TIM2_IRQHandler(void)
 #if !IP570_SCHEDULE_REPLAY
             int32_t pwm;
 #endif
+#if LIVE52_BENCH
+            if ((TIM3->CCER&(1U<<12)) || TIM3->CCR4 ||
+                (GPIOB->ODR&((1U<<1)|(1U<<12)|(1U<<13)))) {
+                stop(MR_RANGE_ERROR); return;
+            }
+#endif
             if (age<MR_APPLY_US || age>MR_BOUNDARY_LATEST_US) {
                 stop(MR_APPLY_TIMEOUT);
                 return;
@@ -672,7 +678,12 @@ void TIM2_IRQHandler(void)
             TIM3->CCER &= ~(1U<<12);
             GPIOB->CRL=(GPIOB->CRL&~0xf0U)|0x20U;
             GPIOB->BRR=1U<<1;
+#if LIVE52_BENCH
+            (void)pwm;
+            motor_zero();
+#else
             TIM3->CCR4=(uint32_t)(pwm<0?-pwm:pwm);
+#endif
             g_mr.state=MR_WAIT_BOUNDARY;
             TIM3->SR=0xfffeU; TIM3->DIER=1;
 #endif
@@ -715,6 +726,10 @@ void TIM2_IRQHandler(void)
             unsigned raw;
             if (!(ADC2->SR&2U)) { adc_fail(8U); return; }
             raw=ADC2->DR&4095U;
+#if LIVE52_BENCH
+            /* Preserve ADC and DMA traffic on USB power. 1354 counts = 12 V. */
+            raw=1354U;
+#endif
             supply_raw_mv=(uint16_t)((raw*36300U+2048U)/4096U);
             /* 新鲜原始电压用于运行保护，八点均值用于 PWM 和回执。 */
 #if IP570_LOCAL_EXPERIMENT
@@ -810,6 +825,11 @@ void TIM3_IRQHandler(void)
                 __set_PRIMASK(key);
                 return;
             }
+#if LIVE52_BENCH
+            /* No pin remap or bridge enable in this binary. The actual
+             * carrier interrupt still defines the virtual application time. */
+            motor_zero();
+#else
 #if IP570_LOCAL_EXPERIMENT
             if (pwm==0) { motor_zero(); }
             else
@@ -820,6 +840,7 @@ void TIM3_IRQHandler(void)
                 GPIOB->CRL=(GPIOB->CRL&~0xf0U)|0xb0U;
                 TIM3->CCER |= 1U<<12;
             }
+#endif
             CURRENT_RECORD.applied_pwm=pwm;
 #endif
             CURRENT_RECORD.boundary_tick=now_us();
@@ -992,6 +1013,15 @@ static void dump_poll(void)
     uint8_t value;
     if (USART1->SR&(1U<<5)) {
         value=(uint8_t)USART1->DR;
+#if LIVE52_BENCH
+        /* This trigger does not exist in live images. Require all bridge
+         * outputs to be inactive even for the motor-disabled test. */
+        if (value=='!' && key_ready && key_released && !key_request &&
+            g_mr.state==MR_WAIT_START && !(TIM3->CCER&(1U<<12)) && !TIM3->CCR4 &&
+            !(GPIOB->ODR&((1U<<1)|(1U<<12)|(1U<<13)))) {
+            key_request=1; key_after_count=pre_count; hello_due=1;
+        }
+#endif
 #if IP570_EXPERIMENT_B
         b_command(value);
 #endif
@@ -1100,6 +1130,10 @@ static void prearm_poll(void)
     pos=scale_measurement(-position_counts,MR_POSITION_Q16_NUMERATOR);
     angle=angle_measure(adc_samples,&mean);
     if (mean<=1052U) { angle-=411775; }
+#if LIVE52_BENCH
+    pos=angle=0;
+    position_counts=0;
+#endif
 #if THREE_BOARD_IP570_BDF2
     {
         int64_t w=(int64_t)IP570_BDF2_WEIGHT_X_Q16*pos + (int64_t)IP570_BDF2_WEIGHT_ANGLE_Q16*angle;
@@ -1392,6 +1426,13 @@ void MrPoll(void)
                 CURRENT_RECORD.y_angle=angle_measure(adc_samples,&mean);
                 CURRENT_RECORD.adc=(uint16_t)mean;
                 CURRENT_RECORD.y_position=scale_measurement(-position_counts,MR_POSITION_Q16_NUMERATOR);
+#if LIVE52_BENCH
+                /* Deterministic small nonzero commands. First sample matches
+                 * the zero preview. Keep the actual 20 ms interrupt schedule. */
+                position_counts=0;
+                CURRENT_RECORD.y_position=step ? mr_public_y[step%24U][0]/8 : 0;
+                CURRENT_RECORD.y_angle=step ? mr_public_y[step%24U][1]/8 : 0;
+#endif
 #if THREE_BOARD_IP570_DRIVE
                 /* End the release test at the configured work-zone boundary. */
                 if (CURRENT_RECORD.y_position>13107 || CURRENT_RECORD.y_position< -13107) {

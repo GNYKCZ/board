@@ -6,13 +6,14 @@ from pathlib import Path
 import subprocess
 import zipfile
 import tempfile
+import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def build(uv, mask):
+def build(uv, mask, bench=False):
     boards = json.loads((ROOT / 'firmware/live52-s2/build.json').read_text())['boards']
-    target = f'Live52RT{mask:02d}'
+    target = f'Live52Bench{mask:02d}' if bench else f'Live52RT{mask:02d}'
     manifest = ROOT / 'Build' / target / 'manifest.json'
     manifest.parent.mkdir(parents=True, exist_ok=True)
     archive = manifest.with_name(target + '.zip')
@@ -26,7 +27,11 @@ def build(uv, mask):
         out.mkdir(parents=True, exist_ok=True)
         # Keep all relative include, source and scatter paths in the same directory.
         xml = project.read_bytes().replace(b'Live52', target.encode())
-        xml = xml.replace(b'<Define>', f'<Define>LIVE52_FAST_LINKS={mask},'.encode(), 1)
+        defines = f'LIVE52_BENCH={int(bench)},LIVE52_FAST_LINKS={mask},'
+        xml = xml.replace(b'<Define>', b'<Define>' + defines.encode(), 1)
+        controls = ET.fromstring(xml).findall('.//Cads/VariousControls/Define')
+        if len(controls) != 1 or not (controls[0].text or '').startswith(defines):
+            raise RuntimeError(f'{board}: cannot verify C compiler bench and link flags')
         with tempfile.NamedTemporaryFile(dir=folder, suffix='.uvprojx', delete=False) as fp:
             temp = Path(fp.name)
             fp.write(xml)
@@ -45,7 +50,7 @@ def build(uv, mask):
         finally:
             temp.unlink(missing_ok=True)
             temp.with_suffix('.uvoptx').unlink(missing_ok=True)
-    manifest.write_text(json.dumps({'links': mask, 'sha256': hashes}, indent=2) + '\n')
+    manifest.write_text(json.dumps({'links': mask, 'bench': bench, 'sha256': hashes}, indent=2) + '\n')
     package(manifest)
 
 
@@ -63,8 +68,9 @@ def package(manifest):
                 z.writestr(entry, data)
                 checks.append(f'{digest}  {entry}')
         z.writestr('SHA256SUMS.txt', '\n'.join(checks) + '\n')
+        mode = "Motor disabled, synthetic inputs." if info.get('bench') else "Experimental motor-drive build. Not hardware validated."
         z.writestr('README.txt', f"Profile 52 S2, LIVE52_FAST_LINKS={info['links']}. "
-                   "Public test seed. Experimental motor-drive build. Not hardware validated. "
+                   f"Public test seed. {mode} "
                    "Keep all four boards matched. See docs/LIVE52_RT.md.\n")
 
 
@@ -72,5 +78,6 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--uv', type=Path, default=Path('D:/Keil_v5/UV4/UV4.exe'))
     parser.add_argument('--links', type=int, default=0, choices=range(16))
+    parser.add_argument('--bench', action='store_true', help='disable motor outputs and use fixed test inputs')
     args = parser.parse_args()
-    build(args.uv.resolve(), args.links)
+    build(args.uv.resolve(), args.links, args.bench)

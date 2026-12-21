@@ -234,6 +234,16 @@ static int make_progress(void)
         return 1;
     }
 #endif
+#if LIVE52_BENCH
+    if (event==PROGRESS_PREPARED || event==PROGRESS_DRIVE_ACTIVE || event==PROGRESS_INIT) {
+        if (event==PROGRESS_INIT) { text("BENCH INIT"); }
+        else if (event==PROGRESS_PREPARED) { text("FOUR BOARDS READY; BENCH"); }
+        else { text("BENCH ACTIVE; VIRTUAL PWM"); }
+        text("; MOTOR DISABLED; LINKS="); number(LIVE52_FAST_LINKS);
+        end_line();
+        return 1;
+    }
+#endif
     if (IP570_SCHEDULE_REPLAY && event==PROGRESS_DRIVE_ACTIVE) {
         text("REPLAY ACTIVE; VIRTUAL APPLICATION ACKNOWLEDGED");
         end_line();
