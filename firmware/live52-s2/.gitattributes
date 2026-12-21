@@ -1,4 +1,0 @@
-*.axf binary
-*.hex -text
-*.map -text
-*.build.log -text

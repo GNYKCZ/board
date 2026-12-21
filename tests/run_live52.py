@@ -1,5 +1,6 @@
 """Build and run public loopback and numeric regressions on the host."""
 import ctypes as ct
+from itertools import product
 from pathlib import Path
 import random
 import os
@@ -34,7 +35,7 @@ for case in ['replay', 'crc', 'epoch', 'deadline', 'invalid-word']:
 
 # Check boundary encodings, aliases and full carry propagation independently.
 dll = Path('Build/live52_numeric.dll').resolve()
-subprocess.run([gcc, *flags, '-shared', '-fPIC', 'Common/field.c', '-o', str(dll)], check=True)
+subprocess.run([gcc, *flags, '-shared', '-fPIC', 'Common/field.c', 'Common/secure_compute.c', '-o', str(dll)], check=True)
 lib = ct.CDLL(str(dll))
 word = ct.c_uint32 * 8
 accumulator = ct.c_uint32 * 17
@@ -76,3 +77,49 @@ for case in range(1024):
         lib.p255_encode(encoded, y)
         assert encoded.raw == a.to_bytes(32, 'big')
 print('PASS field boundaries and 10240 multiply-accumulate checks')
+
+
+# Keep the boundary and one-use checks from the protocol fixture on the live three-state build.
+if '-DTHREE_BOARD_IP570_STATE3=1' not in flags:
+    raise RuntimeError('expected three-state Live52 build')
+vector = word * 3
+
+
+class TruncationRound(ct.Structure):
+    _fields_ = [('base', vector), ('masked', vector), ('party', ct.c_uint8), ('phase', ct.c_uint8)]
+
+
+job = ct.POINTER(TruncationRound)
+ptr = ct.POINTER(word)
+lib.sc_trunc_prepare.argtypes = [job, ct.c_uint8, ptr, ptr, ptr]
+lib.sc_trunc_p2_message.argtypes = [job, ptr]
+lib.sc_trunc_finish.argtypes = [job, ptr, ptr]
+rng = random.Random(125131)
+limits = (1 << 124, 1 << 236, 1 << 15)
+cases = list(product(*[(-lim, 0, lim-1) for lim in limits]))
+cases.extend(tuple(rng.randrange(-lim, lim) for lim in limits) for _ in range(1000))
+for k, case in enumerate(cases):
+    # Distinct lane values also catch accidental reuse of the first row.
+    lanes = [case, cases[(k+1) % len(cases)], cases[(k+2) % len(cases)]]
+    shares = [[], []]
+    for column in zip(*lanes):
+        first = [rng.randrange(q) for _ in column]
+        shares[0].append(vector(*(limbs(x) for x in first)))
+        shares[1].append(vector(*(limbs((x-y) % q) for x, y in zip(column, first))))
+    jobs = [TruncationRound(), TruncationRound()]
+    for role in (0, 1):
+        assert lib.sc_trunc_prepare(jobs[role], role, *shares[role]) == 0
+    msg = vector()
+    assert lib.sc_trunc_p2_message(jobs[1], msg) == 0
+    assert lib.sc_trunc_p2_message(jobs[1], vector()) != 0
+    for i, (raw, mask, offset) in enumerate(lanes):
+        opened = (value(jobs[0].masked[i]) + value(msg[i])) % q
+        assert opened == (raw + (mask << 16) + offset + 32768) % q
+    outputs = [vector(), vector()]
+    for role, peer in enumerate((msg, None)):
+        assert lib.sc_trunc_finish(jobs[role], peer, outputs[role]) == 0
+        assert lib.sc_trunc_finish(jobs[role], peer, vector()) != 0
+    for i, (raw, _, offset) in enumerate(lanes):
+        expected = (raw + offset + 32768) // 65536
+        assert (value(outputs[0][i]) + value(outputs[1][i])) % q == expected % q
+print('PASS', len(cases), 'three-state truncation cases and duplicate-call rejection')

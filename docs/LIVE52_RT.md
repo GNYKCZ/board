@@ -1,6 +1,6 @@
 # Profile 52 S2 实时优化
 
-实时优化从 `70f9a90` 分出。保留 20 ms 周期、4,096 拍、预装两拍、四槽、控制参数、三输入分时计算、秘密分享与截断协议。M 的命令截止仍为 9,000 µs，计划在采样后 10,000 µs 切换 PWM，边界最晚 10,150 µs，执行确认截止 12,000 µs。[无电机四板实测与复测方法](LIVE52_BENCH.md)已归档。另见[实驱记录](LIVE52_DRIVE.md)。[RT07 单次重发镜像](../firmware/live52-rt07-retry/README.md)为当前基线。本文优化对照使用[原速旧版](../firmware/live52-s2/README.md)。
+实时优化从 `70f9a90` 分出。保留 20 ms 周期、4,096 拍、预装两拍、四槽、控制参数、三输入分时计算、秘密分享与截断协议。M 的命令截止仍为 9,000 µs，计划在采样后 10,000 µs 切换 PWM，边界最晚 10,150 µs，执行确认截止 12,000 µs。[无电机四板实测与复测方法](LIVE52_BENCH.md)已归档。另见[实驱记录](LIVE52_DRIVE.md)。[RT07 单次重发镜像](../firmware/live52-rt07-retry/README.md)为当前基线。本文优化对照使用[原速旧版](https://github.com/GNYKCZ/board/tree/70f9a909a439d8b5e342695bfc4f7f28020bb460/firmware/live52-s2)。
 
 ## 两段调度
 
@@ -62,12 +62,13 @@ python tools/live52_budget.py --gateway G.log --motor M.log --extra-bytes 75
 python tests/run_live52.py
 python tests/test_live52_budget.py
 python -m pip install --target Build/benchlib unicorn==2.1.4 pyelftools==0.33
-python tools/bench_live52.py --links 0
+python tools/build_live52.py
+python tools/bench_live52.py
 ```
 
-主机回放用 GCC，默认从 PATH 或 `D:/mingw64/bin` 查找。使用公开初值和 24 拍循环输入、模拟执行修正与链路事件，逐拍对照独立的整数矩阵与截断计算。覆盖 4,096 个输出、4,095 次修正、16,384 片补料，以及 CRC 损坏、代号不匹配、超时、非法末尾域元素和 10,240 次大整数乘加校验。测试不模拟电机动力学、硬件中断或总线电气特性。日志解析测试使用合成数据。
+主机回放用 GCC，默认从 PATH 或 `D:/mingw64/bin` 查找。使用公开初值和 24 拍循环输入、模拟执行修正与链路事件，逐拍对照独立的整数矩阵与截断计算。回放覆盖 4,096 个输出、4,095 次修正和 16,384 片补料。异常场景包括 CRC 损坏、代号不匹配、超时和非法末尾域元素。数值回归另含 10,240 次大整数乘加校验和 1,027 组三状态截断与重复调用检查。测试不模拟电机动力学、硬件中断或总线电气特性。日志解析测试使用合成数据。
 
-ARM 仿真读取基线和本分支实际 AXF，使用相同固定输入检查结果，并统计单次调用的 Thumb 指令。统计值随输入和编译器而变，不代表周期或板上时间。
+ARM 仿真默认比较当前 RT07 单次重发构建和旧版 S2。工具通过本地 Git 历史读取 `70f9a90` 的 M 和 P1 AXF，需要包含该提交的克隆。指定 `--links 0` 可对照原速软件优化版。仿真使用相同固定输入检查结果，并统计单次调用的 Thumb 指令。统计值随输入和编译器而变，不代表周期或板上时间。
 
 | 操作 | 基线 | 优化后 | 减少 |
 |---|---:|---:|---:|

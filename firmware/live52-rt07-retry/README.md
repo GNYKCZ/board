@@ -11,4 +11,4 @@
 
 [SHA256SUMS.txt](SHA256SUMS.txt) 校验 HEX 文件本身。[build.json](build.json) 另列实驱时的固件源码提交和逐板回读的程序区长度及 SHA-256，程序区包含末页填充。校验清单不包含设备序列号或整片 Flash 内容。
 
-在仓库根目录运行 `python tools/build_live52.py`，再执行 `python tests/check_live52_baseline.py --built` 对照实际烧录镜像。构建工具只编译，不烧录。保留[原速旧版归档](../live52-s2/README.md)供整套回退。
+在仓库根目录运行 `python tools/build_live52.py`，再执行 `python tests/check_live52_baseline.py --built` 对照实际烧录镜像。构建工具只编译，不烧录。

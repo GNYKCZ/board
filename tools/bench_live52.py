@@ -1,6 +1,8 @@
 """Compare actual Thumb code from two AXF sets. Requires unicorn and pyelftools."""
 import argparse
+from io import BytesIO
 import json
+import subprocess
 from pathlib import Path
 import struct
 import random
@@ -28,7 +30,7 @@ class Image:
         self.cpu = Uc(UC_ARCH_ARM, UC_MODE_THUMB | UC_MODE_MCLASS)
         self.cpu.mem_map(FLASH, 65536)
         self.cpu.mem_map(RAM, 20480)
-        with path.open('rb') as f:
+        with (BytesIO(path) if isinstance(path, bytes) else path.open('rb')) as f:
             elf = ELFFile(f)
             for s in elf.iter_sections():
                 if s['sh_flags'] & 2 and s['sh_type'] == 'SHT_PROGBITS':
@@ -111,13 +113,20 @@ def run(path, board):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--links', type=int, default=0, choices=range(16))
+    parser.add_argument('--links', type=int, choices=range(16),
+                        help='compare a non-retry RT build instead of the default RT07Retry')
     args = parser.parse_args()
-    base = ROOT / 'firmware/live52-s2'
-    projects = json.loads((base / 'build.json').read_text())['boards']
+    projects = json.loads((ROOT / 'firmware/live52-rt07-retry/build.json').read_bytes())['boards']
+    reference = '70f9a909a439d8b5e342695bfc4f7f28020bb460'
     for board in ('M', 'P1'):
-        folder = (ROOT / projects[board]['project']).parent / 'Build' / f'Live52RT{args.links:02d}'
-        old = run(base / f'{board}.axf', board)
+        target = projects[board]['target'] if args.links is None else f'Live52RT{args.links:02d}'
+        folder = (ROOT / projects[board]['project']).parent / 'Build' / target
+        try:
+            axf = subprocess.check_output(
+                ['git', 'show', f'{reference}:firmware/live52-s2/{board}.axf'], cwd=ROOT)
+        except (FileNotFoundError, subprocess.CalledProcessError):
+            parser.error('S2 comparison needs a Git checkout containing commit 70f9a90')
+        old = run(axf, board)
         new = run(folder / f'{board}.axf', board)
         for name, (before, output) in old.items():
             after, actual = new[name]
