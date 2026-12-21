@@ -124,7 +124,24 @@
 #define MR_PROFILE MR_SENSOR_PROFILE
 #define MR_MAX_STEPS 24U
 #endif
-#if IP570_SCHEDULE_REPLAY
+#ifndef LIVE52_BENCH
+#define LIVE52_BENCH 0
+#endif
+#ifndef LIVE52_RETRY
+#define LIVE52_RETRY 0
+#endif
+#if LIVE52_RETRY && (!THREE_BOARD_IP570_DRIVE || !MR_LONG_RUN || IP570_SCHEDULE_REPLAY || IP570_LOCAL_EXPERIMENT || MR_INPUT_PUBLIC)
+#error Measurement retry requires the Live52 scheduling path
+#endif
+#if LIVE52_BENCH
+#if !THREE_BOARD_IP570_DRIVE || !MR_LONG_RUN || IP570_SCHEDULE_REPLAY || IP570_LOCAL_EXPERIMENT || MR_INPUT_PUBLIC
+#error Bench requires the Live52 four-board scheduling path
+#endif
+/* Reject a mismatched live motor or gateway during the initial handshake. */
+#define MR_WIRE_PROFILE (0x52544230UL + LIVE52_RETRY)
+#elif LIVE52_RETRY
+#define MR_WIRE_PROFILE 0x52544D31UL
+#elif IP570_SCHEDULE_REPLAY
 #define MR_WIRE_PROFILE (MR_PROFILE ^ (0x80000000UL | (IP570_SCHEDULE_B << 24)))
 #include "ip570_schedule_fixture.h"
 #else
@@ -208,7 +225,7 @@ int16_t MrLowSpeedTrim(MrLowSpeedState *state, int32_t position, int32_t angle, 
 #endif
 
 enum MrType { MR_HELLO=1, MR_START=2, MR_MEAS=3, MR_READ=4,
-              MR_RESULT=5, MR_VIRTUAL_APPLIED=6, MR_PREPARED=7, MR_APPLIED=8, MR_ARMED=9, MR_PREVIEW=10 };
+              MR_RESULT=5, MR_VIRTUAL_APPLIED=6, MR_PREPARED=7, MR_APPLIED=8, MR_ARMED=9, MR_PREVIEW=10, MR_RESEND_MEAS=11 };
 #if IP570_B_OPENLOOP
 #define MR_B_X_Q16 1310
 #define MR_B_GUARD_X_Q16 2621

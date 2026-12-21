@@ -14,9 +14,8 @@
 
 typedef struct {
     const GatewayLinkRequest *request;
-    uint8_t tx[WIRE_P2_TRANSFER_MAX_BYTES], rx[WIRE_P2_TRANSFER_MAX_BYTES];
+    uint8_t rx[WIRE_P2_TRANSFER_MAX_BYTES];
     uint32_t started, started_cycle;
-    unsigned stage;
 } HardwarePending;
 static HardwarePending lanes[GW_PORTS];
 static uint8_t binding[32], fingerprints[2][32], terminal_manifest[32];
@@ -142,10 +141,10 @@ static int uart_start(HardwarePending *lane, uint32_t now)
 #endif
     } else if (request->kind!=GW_IO_INPUT ||
                tx_length!=CLIENT_UART_INPUT_BYTES || rx_length!=CLIENT_UART_RESULT_BYTES) { return -1; }
-    memcpy(lane->tx,request->tx,tx_length);
+    /* The acquired request remains immutable through TC or synchronous stop. */
     if (GatewayUart2_Receive(lane->rx, (uint16_t)rx_length) != 0) { return -1; }
-    if (tx_length && GatewayUart2_Send(lane->tx, (uint16_t)tx_length) != 0) { return -1; }
-    lane->started = now; lane->started_cycle = RuntimeClock_WallCycles(); lane->stage = 1U;
+    if (tx_length && GatewayUart2_Send(request->tx, (uint16_t)tx_length) != 0) { return -1; }
+    lane->started = now; lane->started_cycle = RuntimeClock_WallCycles();
     return 0;
 }
 
@@ -157,22 +156,21 @@ static int spi_start(HardwarePending *lane, uint32_t now)
         if (SPI2P2_Init() != 0) { return -1; }
         spi_initialized = 1U;
     }
-    memset(lane->tx, 0, sizeof(lane->tx));
-        switch (request->kind) {
-        case GW_IO_PERMIT: case GW_IO_QUERY: length = 19U; break;
-        case GW_IO_MATERIAL: length = WIRE_P2_COMPACT_MAX_BYTES; break;
-        case GW_IO_RESULT: length = WIRE_P2_COMPACT_RESULT_BYTES; break;
-        case GW_IO_CREDIT: length = 31U; break;
+    switch (request->kind) {
+    case GW_IO_PERMIT: case GW_IO_QUERY: length = 19U; break;
+    case GW_IO_MATERIAL: length = WIRE_P2_COMPACT_MAX_BYTES; break;
+    case GW_IO_RESULT: length = WIRE_P2_COMPACT_RESULT_BYTES; break;
+    case GW_IO_CREDIT: length = 31U; break;
 #if THREE_BOARD_IP570_STATE3
-        case GW_IO_DRIVE_CORRECTION: length = WIRE_P2_DRIVE_SHARE_BYTES; break;
+    case GW_IO_DRIVE_CORRECTION: length = WIRE_P2_DRIVE_SHARE_BYTES; break;
 #endif
-        default: return -1;
-        }
-        if ((request->tx_length && (request->tx_length != length || request->rx_length)) ||
-            (!request->tx_length && request->rx_length != length)) { return -1; }
-        if (request->tx_length) { memcpy(lane->tx, request->tx, length); }
-    lane->started = now; lane->started_cycle = RuntimeClock_WallCycles(); lane->stage = 1U;
-    return SPI2P2_Start(lane->tx, lane->rx, (uint16_t)length, now,
+    default: return -1;
+    }
+    if ((request->tx_length && (request->tx_length != length || request->rx_length)) ||
+        (!request->tx_length && request->rx_length != length)) { return -1; }
+    /* issue() zeroes the entire request, including dummy clocks for reads. */
+    lane->started = now; lane->started_cycle = RuntimeClock_WallCycles();
+    return SPI2P2_Start(request->tx, lane->rx, (uint16_t)length, now,
                         GW_LINK_TIMEOUT_MS);
 }
 
@@ -473,7 +471,7 @@ static int poll(void *context, uint32_t now)
             if (g_spi2_p2.state == SPI2_DONE) {
                 complete(GW_PORT_P2,1,now); work=1;
             }
-            if (g_spi2_p2.state == SPI2_SELECTED) { work = 1; }
+            if (g_spi2_p2.state == SPI2_SELECTED) { return GW_LINK_URGENT; }
             if (g_spi2_p2.needs_poll) { work = 1; }
         }
     }
@@ -489,9 +487,9 @@ int GatewayLinks_TerminalBegin(uint64_t last, const uint8_t manifest[32], unsign
 {
     HardwarePending *lane = &lanes[0];
     if (GatewayLinks_Busy() || manifest == NULL || GatewayUart2_Init() != 0) { return -1; }
-    if (session_wire_terminal(lane->tx, last, manifest, passed, count, error) != 0) { return -1; }
+    if (session_wire_terminal(boot_tx, last, manifest, passed, count, error) != 0) { return -1; }
     memcpy(terminal_manifest, manifest, 32U); terminal_step = last;
-    if (GatewayUart2_Receive(lane->rx, 27U) != 0 || GatewayUart2_Send(lane->tx, BOOT_BYTES) != 0) { return -1; }
+    if (GatewayUart2_Receive(lane->rx, 27U) != 0 || GatewayUart2_Send(boot_tx, BOOT_BYTES) != 0) { return -1; }
     terminal_started = now; terminal_active = 1U;
     return 0;
 }

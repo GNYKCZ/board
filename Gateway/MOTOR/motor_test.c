@@ -96,7 +96,7 @@ static uint16_t sample_tick;
 
 volatile MotorTestDiagnostics g_motor_test;
 enum { WAIT_HELLO, WAIT_FIRST, WAIT_OUTPUT, WAIT_READ, WAIT_ACK,
-       WAIT_NEXT, TERMINAL, DONE, FAILED, WAIT_PREPARATION
+       WAIT_NEXT, TERMINAL, DONE, FAILED, WAIT_PREPARATION, WAIT_RETRY_READ, WAIT_RETRY_MEAS
 };
 static unsigned hello_seen, start_requested, committed, row, m_confirmed, ready_reported;
 static uint32_t phase_started, last_hello, retry_at, start_at;
@@ -130,6 +130,7 @@ static uint32_t preview_sequence,initial_sequence;
 static uint32_t preview_at;
 static int32_t preview_state[4];
 MotorTiming g_motor_timing, g_motor_first_failure;
+MotorBudget g_motor_budget;
 const char *g_motor_startup_retry="none";
 static void save_failed_timing(unsigned reason)
 {
@@ -305,8 +306,51 @@ static int receive(const uint8_t f[64],uint32_t now)
     }
 #endif
     if (!hello_seen || !MrValidProfile(f,type,g_motor_test.session,row,g_motor_test.profile)) {
+#if THREE_BOARD_IP570_DRIVE
+        if (committed) {
+            /* Capture metadata only. Reject the frame exactly as before.
+             * Bit 0 header, 1 session, 2 step, 3 profile/version, 4 CRC. */
+            uint8_t expected[MR_FRAME_BYTES];
+            MrFrameProfile(expected,type,g_motor_test.session,row,g_motor_test.profile);
+            g_motor_budget.rejected_row=row+1U;
+            g_motor_budget.rejected_type=type;
+            g_motor_budget.rejected_fields=
+                (memcmp(f,expected,8)!=0?1U:0U) |
+                (memcmp(f+8,expected+8,8)!=0?2U:0U) |
+                (memcmp(f+16,expected+16,8)!=0?4U:0U) |
+                (memcmp(f+24,expected+24,8)!=0?8U:0U) |
+                (MrGet32(f+60)!=MrCrc(f,60)?16U:0U);
+#if LIVE52_RETRY
+            /* Never consume a rejected measurement. Only ask for another
+             * copy before submission and only once per committed round. */
+            if (type==MR_MEAS && g_motor_test.phase==WAIT_NEXT &&
+                g_motor_budget.rejected_fields==16U &&
+                g_motor_budget.last_retry_row!=row+1U) {
+                make_reply(MR_RESEND_MEAS);
+                MrPut32(response+60,MrCrc(response,60));
+                if (GmReply(response,1)!=0) { return fail(420U); }
+                ++g_motor_budget.retry_count;
+                g_motor_budget.last_retry_row=row+1U;
+                g_motor_test.phase=WAIT_RETRY_READ;
+                phase_started=now;
+                return 0;
+            }
+#endif
+        }
+#endif
         return committed?fail(404U):0;
     }
+#if LIVE52_RETRY
+    if (g_motor_test.phase==WAIT_RETRY_READ) {
+        if (type!=MR_READ) { return fail(412U); }
+        g_motor_test.phase=WAIT_RETRY_MEAS;
+        return 0;
+    }
+    if (g_motor_test.phase==WAIT_RETRY_MEAS) {
+        if (type!=MR_MEAS) { return fail(412U); }
+        g_motor_test.phase=WAIT_NEXT;
+    }
+#endif
     if (type==MR_MEAS &&
         (g_motor_test.phase==WAIT_FIRST || g_motor_test.phase==WAIT_NEXT)) {
         y[0]=(int32_t)MrGet32(f+32); y[1]=(int32_t)MrGet32(f+36);
@@ -338,6 +382,19 @@ static int receive(const uint8_t f[64],uint32_t now)
 #if THREE_BOARD_IP570_DRIVE
         if (MrGet32(f+40)>UINT16_MAX) { return fail(405U); }
         sample_tick=(uint16_t)MrGet32(f+40);
+        /* Compare G timestamps only. This is the gap to receipt of the next
+         * validated measurement, including its transfer, not M sample slack. */
+        if (row && public_profile(g_motor_test.profile)) {
+            if ((g_motor_timing.flags&MOTOR_TIMING_READY) && g_motor_timing.ack_row==row &&
+                now-g_motor_timing.ready_ms<64U) {
+                unsigned gap=(uint16_t)(Timebase_Microseconds()-g_motor_timing.ready_tick);
+                if (!g_motor_budget.gaps || gap<g_motor_budget.min_gap_us) {
+                    g_motor_budget.min_gap_us=gap;
+                    g_motor_budget.gap_row=row;
+                }
+                ++g_motor_budget.gaps;
+            } else { ++g_motor_budget.missing; }
+        }
 #if !THREE_BOARD_IP570_STATE3
         {
             unsigned i;
@@ -350,7 +407,10 @@ static int receive(const uint8_t f[64],uint32_t now)
 #endif
         g_motor_test.published_ms[slot]=g_motor_test.ready_ms[slot]=0U;
         g_motor_test.u[slot]=0;
-        phase_started=now;
+#if LIVE52_RETRY
+        if (g_motor_budget.last_retry_row!=row+1U)
+#endif
+        { phase_started=now; }
         if (public_profile(g_motor_test.profile)) {
             if (row>=THREE_RUN_STEPS ||
 #if !THREE_BOARD_IP570_SHADOW
@@ -383,6 +443,12 @@ static int receive(const uint8_t f[64],uint32_t now)
         committed=1;
     } else if (type==MR_READ && g_motor_test.phase==WAIT_READ) {
         g_motor_test.phase=WAIT_ACK;
+#if THREE_BOARD_IP570_STATE3 && !SC_DRIVE_NO_CORRECTION
+        if (public_profile(g_motor_test.profile) &&
+            Gateway_PrepareDriveMasks(three_first+row,GatewayLinks_BootEpoch(),now)!=0) {
+            return fail(409U);
+        }
+#endif
     } else if (type==(THREE_BOARD_IP570_DRIVE && !IP570_SCHEDULE_REPLAY?MR_APPLIED:MR_VIRTUAL_APPLIED) && g_motor_test.phase==WAIT_ACK) {
         unsigned slot=row%MR_RECORD_STEPS;
 #if IP570_EXPERIMENT_C
@@ -476,6 +542,11 @@ static int receive(const uint8_t f[64],uint32_t now)
 #endif
             Records_TraceDriveActuator(pwm,supply);
             Records_TraceDriveTiming(sample_tick,(uint16_t)result,(uint16_t)boundary);
+            if (!g_motor_budget.commands || command_age>g_motor_budget.max_command_us) {
+                g_motor_budget.max_command_us=command_age;
+                g_motor_budget.command_row=row+1U;
+            }
+            ++g_motor_budget.commands;
 #if !THREE_BOARD_IP570_STATE3
             g_motor_test.trace[slot].pwm=(int16_t)pwm;
             g_motor_test.trace[slot].supply_mv=(uint16_t)supply;
@@ -610,6 +681,7 @@ int MotorTest_Start(uint32_t now)
         if (ThreeBoardTest_SetInitialState(preview_state)!=0) { return fail(426U); }
 #endif
         initial_sequence=preview_sequence; g_motor_test.initial_preview=initial_sequence;
+        memset(&g_motor_budget,0,sizeof(g_motor_budget));
     }
 #endif
     if (ThreeBoardTest_Start(now)!=0) { return -1; }
@@ -665,7 +737,8 @@ int MotorTest_Poll(uint32_t now)
         if (g_motor_test.phase==WAIT_OUTPUT || g_motor_test.phase==WAIT_PREPARATION) {
             return fail(421U);
         }
-        if (g_motor_test.phase==WAIT_READ) { return fail(427U); }
+        if (g_motor_test.phase==WAIT_READ || g_motor_test.phase==WAIT_RETRY_READ ||
+            g_motor_test.phase==WAIT_RETRY_MEAS) { return fail(427U); }
     }
     if (g_motor_test.phase==WAIT_ACK && now-phase_started>=MR_ACK_DEADLINE_US/1000U+1U) {
         return fail(428U);
@@ -673,6 +746,13 @@ int MotorTest_Poll(uint32_t now)
 #endif
     while ((status=GmTake(f))==1) {
         work=1;
+#if LIVE52_BENCH && LIVE52_RETRY
+        /* Motor-disabled qualification: damage the first copy every 128 rows. */
+        if (committed && g_motor_test.phase==WAIT_NEXT && f[3]==MR_MEAS &&
+            ((row+1U)%128U)==0U && MrValidProfile(f,MR_MEAS,g_motor_test.session,row,g_motor_test.profile)) {
+            f[32]^=1U;
+        }
+#endif
         if (receive(f,now)!=0) { return -1; }
     }
     if (status<0) { return 0; }
@@ -798,6 +878,13 @@ int MotorTest_Poll(uint32_t now)
         g_motor_timing.ready_ms=now;
         g_motor_timing.ready_tick=Timebase_Microseconds();
         g_motor_timing.flags|=MOTOR_TIMING_READY;
+        if (now-g_motor_timing.ack_ms<64U) {
+            unsigned elapsed=(uint16_t)(g_motor_timing.ready_tick-g_motor_timing.ack_tick);
+            if (elapsed>g_motor_budget.max_prepare_us) {
+                g_motor_budget.max_prepare_us=elapsed;
+                g_motor_budget.prepare_row=row;
+            }
+        } else { ++g_motor_budget.missing; }
 #if IP570_SCHEDULE_TELEMETRY
         g_motor_test.trace[(row-1U)%MR_RECORD_STEPS].g_ready=(uint16_t)g_motor_timing.ready_tick;
         g_motor_test.trace[(row-1U)%MR_RECORD_STEPS].stock=(uint16_t)g_gateway_business_records.min_stock;

@@ -10,8 +10,10 @@ static uint32_t subtract(P255 *out, const P255 *a, const P255 *b)
     for (i=0;i<8;++i) {
         uint64_t rhs=(uint64_t)b->limb[i]+borrow;
         uint64_t lhs=a->limb[i];
-        out->limb[i]=(uint32_t)(lhs-rhs);
-        borrow=lhs<rhs;
+        uint64_t difference=lhs-rhs;
+        out->limb[i]=(uint32_t)difference;
+        /* The operands are 32-bit words plus at most one borrow. */
+        borrow=difference>>63;
     }
     return (uint32_t)borrow;
 }
@@ -22,16 +24,23 @@ static void normalize(P255 *out, const P255 *x)
     *out=subtract(&reduced,x,&p255_modulus)?*x:reduced;
 }
 
+static int p255_is_canonical(const P255 *x)
+{
+    /* q has six all-one middle words. Compare all eight at fixed cost. */
+    uint32_t middle=x->limb[1]&x->limb[2]&x->limb[3]&x->limb[4]&x->limb[5]&x->limb[6];
+    uint32_t tail=(middle==0xffffffffU) & (x->limb[0]>=0xffffffedU);
+    return (x->limb[7]<0x80000000U) & !((x->limb[7]==0x7fffffffU) & tail);
+}
+
 int p255_decode(P255 *out, const uint8_t in[32])
 {
-    P255 x, ignored;
-    unsigned i,j;
+    P255 x;
+    unsigned i;
     for (i=0;i<8;++i) {
-        uint32_t word=0;
-        for (j=0;j<4;++j) { word=(word<<8)|in[28-4*i+j]; }
-        x.limb[i]=word;
+        const uint8_t *p=in+28-4*i;
+        x.limb[i]=((uint32_t)p[0]<<24)|((uint32_t)p[1]<<16)|((uint32_t)p[2]<<8)|p[3];
     }
-    if (!subtract(&ignored,&x,&p255_modulus)) { return -1; }
+    if (!p255_is_canonical(&x)) { return -1; }
     *out=x;
     return 0;
 }
@@ -48,7 +57,12 @@ int p255_candidate(P255 *out, const uint8_t in[32])
 void p255_encode(uint8_t out[32], const P255 *x)
 {
     unsigned i;
-    for (i=0;i<32;++i) { out[31-i]=(uint8_t)(x->limb[i/4]>>(8*(i%4))); }
+    for (i=0;i<8;++i) {
+        uint32_t word=x->limb[i];
+        uint8_t *p=out+28-4*i;
+        p[0]=(uint8_t)(word>>24); p[1]=(uint8_t)(word>>16);
+        p[2]=(uint8_t)(word>>8); p[3]=(uint8_t)word;
+    }
 }
 
 void p255_add(P255 *out, const P255 *a, const P255 *b)
@@ -83,12 +97,16 @@ void p255_acc_add(P255Accumulator *acc, const P255 *a, const P255 *b)
     for (i=0;i<8;++i) {
         uint32_t *row=acc->limb+i;
         uint32_t factor=a->limb[i],carry=0;
-        for (j=0;j<8;++j) {
-            uint64_t sum=(uint64_t)factor*b->limb[j]+row[j]+carry;
-            row[j]=(uint32_t)sum;
-            carry=(uint32_t)(sum>>32);
-        }
-        for (;j<17U-i;++j) {
+        /* Fixed offsets let ARMCC keep the carry in a register. The largest
+         * product plus a word and a carry is exactly UINT64_MAX. */
+#define ACC_WORD(k) do { \
+            uint64_t sum=(uint64_t)factor*b->limb[k]+row[k]+carry; \
+            row[k]=(uint32_t)sum; carry=(uint32_t)(sum>>32); \
+        } while (0)
+        ACC_WORD(0); ACC_WORD(1); ACC_WORD(2); ACC_WORD(3);
+        ACC_WORD(4); ACC_WORD(5); ACC_WORD(6); ACC_WORD(7);
+#undef ACC_WORD
+        for (j=8U;j<17U-i;++j) {
             uint64_t sum=(uint64_t)row[j]+carry;
             row[j]=(uint32_t)sum;
             carry=(uint32_t)(sum>>32);

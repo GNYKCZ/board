@@ -32,16 +32,18 @@ static int prefix_impl(SecureMatrixRound *round, uint8_t party, const FieldEleme
     if (party > 1U || out == NULL || !valid(matrix, SC_ROWS * SC_INNER) ||
         !valid(state, SC_STATE) || !valid(u, SC_ROWS * SC_INNER) || !valid(v, SC_INNER) ||
         (cached!=NULL && !valid(cached,SC_ROWS*SC_INNER))) { return -1; }
+    /* valid() checks all inputs before use. Internal P255 operations
+     * preserve canonical residues, including when an operand aliases out. */
     round->party = party;
     round->u = u;
     round->v = v;
     for (i = 0U; i < SC_ROWS * SC_INNER; ++i) {
         if (cached!=NULL) { round->prefix[i]=cached[i]; }
-        else { (void)field_sub(&round->prefix[i], &matrix[i], &u[i]); }
+        else { p255_sub(&round->prefix[i], &matrix[i], &u[i]); }
     }
     for (i = 0U; i < SC_STATE; ++i) {
         unsigned offset = SC_ROWS * SC_INNER + i;
-        (void)field_sub(&round->prefix[offset], &state[i], &v[i]);
+        p255_sub(&round->prefix[offset], &state[i], &v[i]);
     }
     round->phase = PREFIX_SENT;
     *out = round->prefix;
@@ -65,7 +67,7 @@ int sc_open_prefix(SecureMatrixRound *round, const FieldElement *peer)
         return -1;
     }
     for (i = 0U; i < SC_PREFIX_WORDS; ++i) {
-        (void)field_add(&round->prefix[i], &round->prefix[i], &peer[i]);
+        p255_add(&round->prefix[i], &round->prefix[i], &peer[i]);
     }
     for (row = 0U; row < SC_ROWS; ++row) {
         FieldAccumulator sum;
@@ -75,7 +77,7 @@ int sc_open_prefix(SecureMatrixRound *round, const FieldElement *peer)
             FieldElement left = round->u[offset];
             const FieldElement *e = &round->prefix[offset];
             /* 公开交叉项只归 party 0。整行最多10项后统一约简。 */
-            if (round->party == 0U) { (void)field_add(&left, &left, e); }
+            if (round->party == 0U) { p255_add(&left, &left, e); }
             field_acc_product_canonical(&sum, e, &round->v[col]);
             if (col < SC_STATE) {
                 field_acc_product_canonical(&sum, &left, &round->prefix[SC_ROWS * SC_INNER + col]);
@@ -102,7 +104,7 @@ int sc_bind(SecureMatrixRound *round, const FieldElement *w)
     sc_abort(round);
     if (!valid(w, SC_ROWS)) { return -1; }
     for (i = 0U; i < SC_ROWS; ++i) {
-        (void)field_add(&round->base[i], &round->base[i], &w[i]);
+        p255_add(&round->base[i], &round->base[i], &w[i]);
     }
     round->phase = BOUND;
     return 0;
@@ -115,7 +117,7 @@ int sc_suffix(SecureMatrixRound *round, const FieldElement *input, FieldElement 
     sc_abort(round);
     if (out == NULL || !valid(input, SC_INPUT)) { return -1; }
     for (i = 0U; i < SC_INPUT; ++i) {
-        (void)field_sub(&round->input_mask[i], &input[i], &round->input_mask[i]);
+        p255_sub(&round->input_mask[i], &input[i], &round->input_mask[i]);
         out[i] = round->input_mask[i];
     }
     round->phase = SUFFIX_SENT;

@@ -1,5 +1,6 @@
 #ifndef BOARD_CONFIG_H
 #define BOARD_CONFIG_H
+#include "../../Common/live52_links.h"
 
 /* P2: gateway SPI2 slave, peer SPI1 slave. */
 #define BOARD_GATEWAY_LINK            1
@@ -24,6 +25,6 @@
 #define BOARD_SPI_BUFFER_SIZE         (WIRE_MAX_TX_BYTES + 2U)
 #define BOARD_CLIENT_RX_BUFFER_SIZE   (WIRE_P2_COMPACT_MAX_BYTES + 1U)
 #define BOARD_EXPECTED_HCLK           72000000UL
-#define BOARD_SPI_PRESCALER           SPI_BaudRatePrescaler_32 /* SPI1 master rate selected by P1: 2.25 MHz */
+#define BOARD_SPI_PRESCALER           (LIVE52_PEER_BR << 3)
 
 #endif

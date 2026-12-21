@@ -868,7 +868,11 @@ int PeerService_Poll(void)
             work=1;
         }
     }
-    if (seed_ahead && g_peer_service.phase!=SEED && seed_index<(BOARD_ROLE_P1?SC_P1_WORDS:SC_UV_WORDS)) {
+    /* Next-step candidates may expand a full ChaCha block. Keep them out of
+     * the suffix/truncation/READY sequence, including SPI arm and teardown. */
+    if (seed_ahead && (g_peer_service.phase==WAIT_GATEWAY || g_peer_service.phase==WAIT_INPUT ||
+                       g_peer_service.phase==WAIT_OUTPUT) &&
+        seed_index<(BOARD_ROLE_P1?SC_P1_WORDS:SC_UV_WORDS)) {
         if (seed_candidate()<0) { finish(500U); return 0; }
         work=1;
     }

@@ -19,7 +19,13 @@ static int compare(const FieldElement *a,const FieldElement *b)
 }
 
 int field_is_canonical(const FieldElement *value)
-{ return value!=NULL && compare(value,&FIELD_MODULUS)<0; }
+{
+    /* Same most-significant-word comparison as compare(). The top word
+     * alone decides all but the boundary case. */
+    if (!value) { return 0; }
+    if (value->limb[7] != FIELD_MODULUS.limb[7]) { return value->limb[7] < FIELD_MODULUS.limb[7]; }
+    return p255_is_canonical(value);
+}
 
 static int check_binary(FieldElement *out,const FieldElement *a,const FieldElement *b)
 {

@@ -118,6 +118,18 @@ static int input_values(RoundRuntime *rt, const FieldElement *values, const Fiel
     return 0;
 }
 
+/* wire_decode already checked the route and tag. Only decode into private
+ * scratch here. No element is consumed if a later word fails validation. */
+static int unpack_scratch(const WireFrame *frame, FieldElement *scratch, size_t count)
+{
+    size_t i;
+    if (frame->body_length != count * FIELD_BYTES) { return -1; }
+    for (i = 0U; i < count; ++i) {
+        if (field_from_bytes_be(&scratch[i], frame->body + i * FIELD_BYTES) != FIELD_OK) { return -1; }
+    }
+    return 0;
+}
+
 int runtime_input(RoundRuntime *rt, const uint8_t *rx, size_t len,
                   uint8_t *tx, size_t cap, size_t *written)
 {
@@ -128,7 +140,7 @@ int runtime_input(RoundRuntime *rt, const uint8_t *rx, size_t len,
     count = rt->role == WIRE_P1 ? SC_INPUT : SC_INPUT + RUNTIME_CORRECTION_WORDS;
     if (wire_decode(&frame, WIRE_CLIENT, rt->role, rx, len) != 0 ||
         frame.tag != WIRE_INPUT || frame.step != rt->step ||
-        wire_decode_values(&frame, WIRE_CLIENT, rt->role, scratch, count) != 0) { return fail(rt); }
+        unpack_scratch(&frame, scratch, count) != 0) { return fail(rt); }
     return input_values(rt, scratch, scratch + SC_INPUT, tx, cap, written);
 }
 
@@ -193,7 +205,7 @@ int runtime_peer(RoundRuntime *rt, const uint8_t *rx, size_t len)
     }
     if (wire_decode(&frame, peer_role(rt), rt->role, rx, len) != 0 ||
         frame.tag != expected_tag || frame.step != rt->step ||
-        wire_decode_values(&frame, peer_role(rt), rt->role, scratch, count) != 0) {
+        unpack_scratch(&frame, scratch, count) != 0) {
         return fail(rt);
     }
     switch (expected_tag) {
