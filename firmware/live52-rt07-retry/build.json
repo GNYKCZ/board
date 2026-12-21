@@ -1,0 +1,51 @@
+{
+  "profile": 52,
+  "preload_groups": 2,
+  "material_slots": 4,
+  "compiler": "ARM Compiler 5.06 update 6 build 750",
+  "optimization": "O1",
+  "public_test_seed": true,
+  "boards": {
+    "G": {
+      "project": "Gateway/G.uvprojx",
+      "target": "Live52RT07Retry",
+      "sha256": {
+        "G.hex": "88e5f00d5c0151d4bfc36fdd3b9d66f47e842e914936bbbce88e27bea8fa6cc8"
+      },
+      "verified_program_bytes_with_padding": 47104,
+      "verified_program_sha256": "cbf94cefb0dbb04e6c6fcdfaa1e6fdcef353048c28581b554c48b47bb15993a2"
+    },
+    "M": {
+      "project": "motor/USER/M.uvprojx",
+      "target": "Live52RT07Retry",
+      "sha256": {
+        "M.hex": "7c1400aeb51a5a4a3e3badd1d3dd3751ccaf4c4507ba1feee1a21736d28f5cba"
+      },
+      "verified_program_bytes_with_padding": 15360,
+      "verified_program_sha256": "7db40fe562f62a599c31143e8b0e3d47c3431594bd1d9910f2540f218a1e4e42"
+    },
+    "P1": {
+      "project": "P1/P1.uvprojx",
+      "target": "Live52RT07Retry",
+      "sha256": {
+        "P1.hex": "2d9b861c9b94f8c9c674079325fe83e617fdcc2ffb795fed264ee9fc0addf56f"
+      },
+      "verified_program_bytes_with_padding": 38912,
+      "verified_program_sha256": "ae554df27566ab3f65209328c413e29c18d706560e3134906b05567fa652a844"
+    },
+    "P2": {
+      "project": "P2/P2.uvprojx",
+      "target": "Live52RT07Retry",
+      "sha256": {
+        "P2.hex": "8f62f542b3a11a643a7999793fec0a6af31ad9dd9b9f02b200168bf8f0ef3ffa"
+      },
+      "verified_program_bytes_with_padding": 39936,
+      "verified_program_sha256": "558e3feab1a103b65bc7d8ec2a60b0c62e9238168f0581e471ae778076a4c17f"
+    }
+  },
+  "source_commit": "23468a4126f90cca957a5c85468626ca025073e5",
+  "links": 7,
+  "retry": true,
+  "bench": false,
+  "wire_profile": "0x52544D31"
+}

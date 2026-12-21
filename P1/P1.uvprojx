@@ -7,7 +7,7 @@
 
   <Targets>
     <Target>
-      <TargetName>Live52</TargetName>
+      <TargetName>Live52RT07Retry</TargetName>
       <ToolsetNumber>0x4</ToolsetNumber>
       <ToolsetName>ARM-ADS</ToolsetName>
       <pCCUsed>5060750::V5.06 update 6 (build 750)::ARMCC</pCCUsed>
@@ -48,14 +48,14 @@
             <NotGenerated>0</NotGenerated>
             <InvalidFlash>1</InvalidFlash>
           </TargetStatus>
-          <OutputDirectory>.\Build\Live52\</OutputDirectory>
+          <OutputDirectory>.\Build\Live52RT07Retry\</OutputDirectory>
           <OutputName>P1</OutputName>
           <CreateExecutable>1</CreateExecutable>
           <CreateLib>0</CreateLib>
           <CreateHexFile>1</CreateHexFile>
           <DebugInformation>1</DebugInformation>
           <BrowseInformation>1</BrowseInformation>
-          <ListingPath>.\Build\Live52\</ListingPath>
+          <ListingPath>.\Build\Live52RT07Retry\</ListingPath>
           <HexFormatSelection>1</HexFormatSelection>
           <Merge32K>0</Merge32K>
           <CreateBatchFile>0</CreateBatchFile>
@@ -336,7 +336,7 @@
             <v6Rtti>0</v6Rtti>
             <VariousControls>
               <MiscControls>--c99</MiscControls>
-              <Define>USE_STDPERIPH_DRIVER,STM32F10X_MD,THREE_BOARD_LONG_RUN=1,THREE_BOARD_IP570=1,THREE_BOARD_IP570_SHADOW=1,THREE_BOARD_IP570_DRIVE=1,THREE_BOARD_IP570_STATE3=1,THREE_BOARD_IP570_VENDOR_MATCH=8,IP570_PUBLIC_CORRECTION_TEST_SEED=1</Define>
+              <Define>LIVE52_BENCH=0,LIVE52_FAST_LINKS=7,LIVE52_RETRY=1,USE_STDPERIPH_DRIVER,STM32F10X_MD,THREE_BOARD_LONG_RUN=1,THREE_BOARD_IP570=1,THREE_BOARD_IP570_SHADOW=1,THREE_BOARD_IP570_DRIVE=1,THREE_BOARD_IP570_STATE3=1,THREE_BOARD_IP570_VENDOR_MATCH=8,IP570_PUBLIC_CORRECTION_TEST_SEED=1</Define>
               <Undefine />
               <IncludePath>.\Include;..\Common;..\Platform;.\Libraries\CMSIS;.\Libraries\STM32F10x_StdPeriph_Driver\inc;..\Gateway\PROTOCOL;..\Gateway\HARDWARE\USART2_P1;..\Gateway\CONFIG</IncludePath>
             </VariousControls>

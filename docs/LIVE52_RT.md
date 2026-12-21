@@ -1,6 +1,6 @@
 # Profile 52 S2 实时优化
 
-本分支从 `70f9a90` 分出。保留 20 ms 周期、4,096 拍、预装两拍、四槽、控制参数、三输入分时计算、秘密分享与截断协议。M 的命令截止仍为 9,000 µs，计划在采样后 10,000 µs 切换 PWM，边界最晚 10,150 µs，执行确认截止 12,000 µs。[无电机四板实测与复测方法](LIVE52_BENCH.md)已归档。另见[实驱记录](LIVE52_DRIVE.md)。仓库内 [原固件](../firmware/live52-s2/README.md) 一直对应基线。
+实时优化从 `70f9a90` 分出。保留 20 ms 周期、4,096 拍、预装两拍、四槽、控制参数、三输入分时计算、秘密分享与截断协议。M 的命令截止仍为 9,000 µs，计划在采样后 10,000 µs 切换 PWM，边界最晚 10,150 µs，执行确认截止 12,000 µs。[无电机四板实测与复测方法](LIVE52_BENCH.md)已归档。另见[实驱记录](LIVE52_DRIVE.md)。[RT07 单次重发镜像](../firmware/live52-rt07-retry/README.md)为当前基线。本文优化对照使用[原速旧版](../firmware/live52-s2/README.md)。
 
 ## 两段调度
 
@@ -11,15 +11,18 @@
 
 ## 构建和回退
 
-在检出目录运行以下命令。脚本依据四个 Live52 工程生成临时目标，沿用 ARM Compiler 5.06 update 6 和 `-O1`，不连接探针或烧录。默认使用 `D:/Keil_v5/UV4/UV4.exe`，可传入 `--uv` 指定路径。
+在检出目录运行以下命令。脚本依据四个 Live52RT07Retry 工程生成临时目标，沿用 ARM Compiler 5.06 update 6 和 `-O1`，不连接探针或烧录。默认使用 `D:/Keil_v5/UV4/UV4.exe`，可传入 `--uv` 指定路径。
+
+默认命令与 `--links 7 --retry` 均构建实驱基线。显式指定 `--links` 时需要加 `--retry` 才启用重发。`--bench` 单独使用时仍为原速无电机版，只有显式加入 `--retry` 才会注入坏帧。
 
 ```powershell
+python tools/build_live52.py
 python tools/build_live52.py --links 0
 python tools/build_live52.py --links 3
 python tools/build_live52.py --links 15
 ```
 
-在各工程的 `Build/Live52RTxx` 目录中查看 AXF、HEX、MAP 和日志。在仓库根目录的 `Build/Live52RTxx` 查看同名 ZIP 与 manifest.json。ZIP 内含四个标注配置的 HEX 和 SHA-256 清单。直接打开原 Keil 工程编译本分支源码时选用原速。原速版仍包含软件优化。完整回退使用基线归档的四板镜像。
+在各工程的 `Build/Live52RTxx` 目录中查看 AXF、HEX、MAP 和日志。在仓库根目录的 `Build/Live52RTxx` 查看同名 ZIP 与 manifest.json。ZIP 内含四个标注配置的 HEX 和 SHA-256 清单。直接打开 Keil 工程编译使用当前实驱基线。`--links 0` 构建原速软件优化版。完整回退使用旧版归档的四板镜像。
 
 [统一速率配置](../Common/live52_links.h) 的 `LIVE52_FAST_LINKS` 是位掩码，四板使用同一个值。公开测试构建仅供台架验证。先用原速确认软件效果，再隔离验证各段链路，检查 CRC、DMA、READY、启动重试、补料和超时记录。配置 0、3、15 均已在本次线束上完成无电机测试。全提速实驱遇到 READY 和片选异常，带载稳定性仍需复测。
 
