@@ -36,6 +36,14 @@ def check(g, m):
         raise ValueError('Mismatched session or link selection')
     if (g['n'], m['n'], g['gaps'], g['missing'], g['done'], m['fault']) != (4096, 4096, 4095, 0, 1, 0):
         raise ValueError('Incomplete or faulted run')
+    if any(k in g or k in m for k in ('retries', 'last_retry', 'resent', 'last_resent')):
+        retry = g.get('retries')
+        last = g.get('last_retry')
+        if (retry is None or last is None or (retry, last) != (m.get('resent'), m.get('last_resent'))
+                or not (retry == last == 0 or 0 < retry < last <= 4096)):
+            raise ValueError('Invalid or mismatched retry counters')
+        if retry and (g.get('bad_row'), g.get('bad_type'), g.get('bad_fields')) != (last, 3, 16):
+            raise ValueError('Unexpected rejected frame')
     if not (0 < g['cmd_max_us'] <= m['checked_us'] < 9000 and
             10000 <= m['boundary_us'] <= 10150 and m['boundary_us'] <= m['ack_us'] < 12000 and
             0 < g['gap_min_us'] < 65536 and 0 < g['prep_max_us'] < 65536 and

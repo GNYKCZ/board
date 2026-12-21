@@ -162,7 +162,7 @@ int16_t MrLowSpeedTrim(MrLowSpeedState *state, int32_t position, int32_t angle, 
 
 static uint32_t frame_profile_version(uint32_t profile)
 {
-#if IP570_SCHEDULE_REPLAY || LIVE52_BENCH
+#if IP570_SCHEDULE_REPLAY || LIVE52_BENCH || LIVE52_RETRY
     if (profile==MR_WIRE_PROFILE) { return 2U; }
 #endif
     return profile==MR_IP570_DRIVE_PROFILE || profile==MR_IP570_LOW_SPEED_PROFILE ||

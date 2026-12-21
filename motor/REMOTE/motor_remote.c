@@ -70,6 +70,9 @@ static struct {
 static volatile uint16_t adc_samples[MR_ADC_WINDOW];
 static volatile uint8_t adc_done, spi_done, boundary_done;
 static MrReadyGate result_ready;
+#if LIVE52_RETRY
+static unsigned resent_row, resend_count;
+#endif
 static volatile uint8_t spi_active, hello_due;
 static uint8_t hello_active, dma_finished;
 static uint16_t spi_started, last_cs, last_encoder, dump_index;
@@ -969,6 +972,11 @@ static void timing_dump_poll(void)
                 (unsigned long)(uint32_t)g_mr.session,(unsigned long)g_mr.count,
                 (unsigned long)max_checked_us,(unsigned long)checked_row,
                 (unsigned long)g_mr.max_ack_us,(unsigned long)g_mr.max_boundary_us,(unsigned long)g_mr.fault);
+#if LIVE52_RETRY
+            --adc_line_len; /* Replace the newline. */
+            adc_line_len+=(unsigned)snprintf(adc_line+adc_line_len,sizeof(adc_line)-adc_line_len,
+                " resent=%u last_resent=%u\n",resend_count,resent_row);
+#endif
             adc_dump=5U;
         } else
 #endif
@@ -1367,6 +1375,9 @@ void MrPoll(void)
 #endif
 #if THREE_BOARD_IP570_DRIVE
                     max_checked_us=checked_row=0;
+#if LIVE52_RETRY
+                    resent_row=resend_count=0;
+#endif
                     adc_rows=adc_events[0]=adc_events[1]=0;
 #endif
                     step=0; spi_done=0; boundary_done=0;
@@ -1488,6 +1499,18 @@ void MrPoll(void)
         }
     } else if (g_mr.state==MR_READ_RESULT && spi_done) {
         spi_done=0;
+#if LIVE52_RETRY
+        /* Respond only to a valid, early request for this exact sample.
+         * No ADC restart, step advance, state update or timer reprogramming. */
+        if (rx[3]==MR_RESEND_MEAS && step && resent_row!=step+1U &&
+            elapsed(CURRENT_RECORD.sample_tick)<2000U &&
+            MrValid(rx,MR_RESEND_MEAS,g_mr.session,step)) {
+            resent_row=step+1U;
+            ++resend_count;
+            publish(MR_READ_RESULT,MR_SEND_Y);
+            return;
+        }
+#endif
         if (!MrValid(rx,MR_RESULT,g_mr.session,step)) {
             ++g_mr.frame_errors; stop(MR_FRAME_ERROR);
         } else {

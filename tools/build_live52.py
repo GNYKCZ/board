@@ -11,9 +11,11 @@ import xml.etree.ElementTree as ET
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def build(uv, mask, bench=False):
+def build(uv, mask, bench=False, retry=False):
     boards = json.loads((ROOT / 'firmware/live52-s2/build.json').read_text())['boards']
     target = f'Live52Bench{mask:02d}' if bench else f'Live52RT{mask:02d}'
+    if retry:
+        target += 'Retry'
     manifest = ROOT / 'Build' / target / 'manifest.json'
     manifest.parent.mkdir(parents=True, exist_ok=True)
     archive = manifest.with_name(target + '.zip')
@@ -27,7 +29,7 @@ def build(uv, mask, bench=False):
         out.mkdir(parents=True, exist_ok=True)
         # Keep all relative include, source and scatter paths in the same directory.
         xml = project.read_bytes().replace(b'Live52', target.encode())
-        defines = f'LIVE52_BENCH={int(bench)},LIVE52_FAST_LINKS={mask},'
+        defines = f'LIVE52_BENCH={int(bench)},LIVE52_FAST_LINKS={mask},LIVE52_RETRY={int(retry)},'
         xml = xml.replace(b'<Define>', b'<Define>' + defines.encode(), 1)
         controls = ET.fromstring(xml).findall('.//Cads/VariousControls/Define')
         if len(controls) != 1 or not (controls[0].text or '').startswith(defines):
@@ -50,7 +52,7 @@ def build(uv, mask, bench=False):
         finally:
             temp.unlink(missing_ok=True)
             temp.with_suffix('.uvoptx').unlink(missing_ok=True)
-    manifest.write_text(json.dumps({'links': mask, 'bench': bench, 'sha256': hashes}, indent=2) + '\n')
+    manifest.write_text(json.dumps({'links': mask, 'bench': bench, 'retry': retry, 'sha256': hashes}, indent=2) + '\n')
     package(manifest)
 
 
@@ -69,6 +71,10 @@ def package(manifest):
                 checks.append(f'{digest}  {entry}')
         z.writestr('SHA256SUMS.txt', '\n'.join(checks) + '\n')
         mode = "Motor disabled, synthetic inputs." if info.get('bench') else "Experimental motor-drive build. Not hardware validated."
+        if info.get('retry'):
+            mode += " Single measurement retry enabled."
+            if info.get('bench'):
+                mode += " First copy corrupted every 128 rounds."
         z.writestr('README.txt', f"Profile 52 S2, LIVE52_FAST_LINKS={info['links']}. "
                    f"Public test seed. {mode} "
                    "Keep all four boards matched. See docs/LIVE52_RT.md.\n")
@@ -79,5 +85,6 @@ if __name__ == '__main__':
     parser.add_argument('--uv', type=Path, default=Path('D:/Keil_v5/UV4/UV4.exe'))
     parser.add_argument('--links', type=int, default=0, choices=range(16))
     parser.add_argument('--bench', action='store_true', help='disable motor outputs and use fixed test inputs')
+    parser.add_argument('--retry', action='store_true', help='one CRC-only measurement retry per round, bench injects faults')
     args = parser.parse_args()
-    build(args.uv.resolve(), args.links, args.bench)
+    build(args.uv.resolve(), args.links, args.bench, args.retry)

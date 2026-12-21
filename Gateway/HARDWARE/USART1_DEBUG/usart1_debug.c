@@ -599,6 +599,15 @@ void USART1Debug_Poll(void)
             text(" gap_min_us="); number(b->min_gap_us);
             text(" gap_row="); number(b->gap_row);
             text(" missing="); number(b->missing);
+#if LIVE52_RETRY
+            text(" retries="); number(b->retry_count);
+            text(" last_retry="); number(b->last_retry_row);
+#endif
+            if (b->rejected_row) {
+                text(" bad_row="); number(b->rejected_row);
+                text(" bad_type="); number(b->rejected_type);
+                text(" bad_fields="); number(b->rejected_fields);
+            }
             end_line();
         }
         else if (timing_manual) { make_timing(); }

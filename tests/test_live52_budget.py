@@ -24,6 +24,13 @@ class TimingTests(unittest.TestCase):
                     check(g, bad)
             with self.assertRaises(ValueError):
                 check(dict(g, missing=1), m)
+            retry_g = dict(g, retries=32, last_retry=4096, bad_row=4096, bad_type=3, bad_fields=16)
+            retry_m = dict(m, resent=32, last_resent=4096)
+            check(retry_g, retry_m)
+            check(dict(g, retries=0, last_retry=0), dict(m, resent=0, last_resent=0))
+            for bad in (g, dict(retry_g, retries=31), dict(retry_g, bad_fields=17)):
+                with self.assertRaises(ValueError):
+                    check(bad, retry_m)
             path.write_text(path.read_text()*2)
             with self.assertRaises(ValueError):
                 record(path, 'MT RT ')

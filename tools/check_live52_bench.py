@@ -19,7 +19,11 @@ def validate(folder):
     if len(status) != 1:
         raise ValueError(f'{folder}: expected one MOTOR line')
     fields = dict(token.split('=', 1) for token in status[0].split()[1:])
-    expected = dict(profile=0x52544230, count=4096, phase=7, mstate=8, err=0, mfault=0, spi_err=0)
+    retry = fields.get('profile') == str(0x52544231)
+    if retry and (g.get('retries'), g.get('last_retry'), g.get('bad_row'),
+                  g.get('bad_type'), g.get('bad_fields')) != (32, 4096, 4096, 3, 16):
+        raise ValueError(f'{folder}: unexpected injection or recovery count')
+    expected = dict(profile=0x52544230 + int(retry), count=4096, phase=7, mstate=8, err=0, mfault=0, spi_err=0)
     if any(fields.get(k) != str(v) for k, v in expected.items()):
         raise ValueError(f'{folder}: wrong profile, incomplete or faulted run')
     rows = []

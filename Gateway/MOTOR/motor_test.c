@@ -96,7 +96,7 @@ static uint16_t sample_tick;
 
 volatile MotorTestDiagnostics g_motor_test;
 enum { WAIT_HELLO, WAIT_FIRST, WAIT_OUTPUT, WAIT_READ, WAIT_ACK,
-       WAIT_NEXT, TERMINAL, DONE, FAILED, WAIT_PREPARATION
+       WAIT_NEXT, TERMINAL, DONE, FAILED, WAIT_PREPARATION, WAIT_RETRY_READ, WAIT_RETRY_MEAS
 };
 static unsigned hello_seen, start_requested, committed, row, m_confirmed, ready_reported;
 static uint32_t phase_started, last_hello, retry_at, start_at;
@@ -306,8 +306,51 @@ static int receive(const uint8_t f[64],uint32_t now)
     }
 #endif
     if (!hello_seen || !MrValidProfile(f,type,g_motor_test.session,row,g_motor_test.profile)) {
+#if THREE_BOARD_IP570_DRIVE
+        if (committed) {
+            /* Capture metadata only. Reject the frame exactly as before.
+             * Bit 0 header, 1 session, 2 step, 3 profile/version, 4 CRC. */
+            uint8_t expected[MR_FRAME_BYTES];
+            MrFrameProfile(expected,type,g_motor_test.session,row,g_motor_test.profile);
+            g_motor_budget.rejected_row=row+1U;
+            g_motor_budget.rejected_type=type;
+            g_motor_budget.rejected_fields=
+                (memcmp(f,expected,8)!=0?1U:0U) |
+                (memcmp(f+8,expected+8,8)!=0?2U:0U) |
+                (memcmp(f+16,expected+16,8)!=0?4U:0U) |
+                (memcmp(f+24,expected+24,8)!=0?8U:0U) |
+                (MrGet32(f+60)!=MrCrc(f,60)?16U:0U);
+#if LIVE52_RETRY
+            /* Never consume a rejected measurement. Only ask for another
+             * copy before submission and only once per committed round. */
+            if (type==MR_MEAS && g_motor_test.phase==WAIT_NEXT &&
+                g_motor_budget.rejected_fields==16U &&
+                g_motor_budget.last_retry_row!=row+1U) {
+                make_reply(MR_RESEND_MEAS);
+                MrPut32(response+60,MrCrc(response,60));
+                if (GmReply(response,1)!=0) { return fail(420U); }
+                ++g_motor_budget.retry_count;
+                g_motor_budget.last_retry_row=row+1U;
+                g_motor_test.phase=WAIT_RETRY_READ;
+                phase_started=now;
+                return 0;
+            }
+#endif
+        }
+#endif
         return committed?fail(404U):0;
     }
+#if LIVE52_RETRY
+    if (g_motor_test.phase==WAIT_RETRY_READ) {
+        if (type!=MR_READ) { return fail(412U); }
+        g_motor_test.phase=WAIT_RETRY_MEAS;
+        return 0;
+    }
+    if (g_motor_test.phase==WAIT_RETRY_MEAS) {
+        if (type!=MR_MEAS) { return fail(412U); }
+        g_motor_test.phase=WAIT_NEXT;
+    }
+#endif
     if (type==MR_MEAS &&
         (g_motor_test.phase==WAIT_FIRST || g_motor_test.phase==WAIT_NEXT)) {
         y[0]=(int32_t)MrGet32(f+32); y[1]=(int32_t)MrGet32(f+36);
@@ -364,7 +407,10 @@ static int receive(const uint8_t f[64],uint32_t now)
 #endif
         g_motor_test.published_ms[slot]=g_motor_test.ready_ms[slot]=0U;
         g_motor_test.u[slot]=0;
-        phase_started=now;
+#if LIVE52_RETRY
+        if (g_motor_budget.last_retry_row!=row+1U)
+#endif
+        { phase_started=now; }
         if (public_profile(g_motor_test.profile)) {
             if (row>=THREE_RUN_STEPS ||
 #if !THREE_BOARD_IP570_SHADOW
@@ -691,7 +737,8 @@ int MotorTest_Poll(uint32_t now)
         if (g_motor_test.phase==WAIT_OUTPUT || g_motor_test.phase==WAIT_PREPARATION) {
             return fail(421U);
         }
-        if (g_motor_test.phase==WAIT_READ) { return fail(427U); }
+        if (g_motor_test.phase==WAIT_READ || g_motor_test.phase==WAIT_RETRY_READ ||
+            g_motor_test.phase==WAIT_RETRY_MEAS) { return fail(427U); }
     }
     if (g_motor_test.phase==WAIT_ACK && now-phase_started>=MR_ACK_DEADLINE_US/1000U+1U) {
         return fail(428U);
@@ -699,6 +746,13 @@ int MotorTest_Poll(uint32_t now)
 #endif
     while ((status=GmTake(f))==1) {
         work=1;
+#if LIVE52_BENCH && LIVE52_RETRY
+        /* Motor-disabled qualification: damage the first copy every 128 rows. */
+        if (committed && g_motor_test.phase==WAIT_NEXT && f[3]==MR_MEAS &&
+            ((row+1U)%128U)==0U && MrValidProfile(f,MR_MEAS,g_motor_test.session,row,g_motor_test.profile)) {
+            f[32]^=1U;
+        }
+#endif
         if (receive(f,now)!=0) { return -1; }
     }
     if (status<0) { return 0; }

@@ -91,6 +91,8 @@ extern MotorTiming g_motor_timing, g_motor_first_failure;
 typedef struct {
     uint32_t commands, gaps, max_command_us, max_prepare_us, min_gap_us;
     uint32_t command_row, prepare_row, gap_row, missing;
+    uint32_t rejected_row, rejected_fields, rejected_type;
+    uint32_t retry_count, last_retry_row;
 } MotorBudget;
 extern MotorBudget g_motor_budget;
 extern const char *g_motor_startup_retry;
