@@ -3,6 +3,7 @@
 #include <stdint.h>
 typedef struct {
     uint32_t error, transactions, received, dma_flags, spi_status, max_rearm_us;
+    uint32_t idle_cs_edges, cs_fault_kind, cs_rx_left;
 } GmDiagnostics;
 extern volatile GmDiagnostics g_gm;
 int GmInit(void);

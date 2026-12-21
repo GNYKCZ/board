@@ -1,6 +1,7 @@
 /* Last modified: 2026-11-08 21:08:33 UTC+8. */
 #include "stm32f10x.h"
 #include "motor_remote.h"
+#include "motor_ready.h"
 #include "../../Common/live52_links.h"
 #include <string.h>
 #if THREE_BOARD_IP570_DRIVE
@@ -67,7 +68,8 @@ static struct {
 #define MR_ADC_WINDOW 10U
 #endif
 static volatile uint16_t adc_samples[MR_ADC_WINDOW];
-static volatile uint8_t adc_done, spi_done, ready_event, boundary_done;
+static volatile uint8_t adc_done, spi_done, boundary_done;
+static MrReadyGate result_ready;
 static volatile uint8_t spi_active, hello_due;
 static uint8_t hello_active, dma_finished;
 static uint16_t spi_started, last_cs, last_encoder, dump_index;
@@ -623,7 +625,7 @@ void TIM1_UP_IRQHandler(void)
     TIM2->CCR1=(uint16_t)(CURRENT_RECORD.sample_tick+MR_DEADLINE_US);
 #endif
     TIM2->DIER |= 2U;
-    adc_done=0; ready_event=0; boundary_done=0;
+    adc_done=0; boundary_done=0;
 #if IP570_SCHEDULE_REPLAY
     CURRENT_RECORD.adc_done=now_us();
     CURRENT_RECORD.supply_mv=IP570_FIXTURE_SUPPLY_MV;
@@ -787,7 +789,6 @@ void EXTI15_10_IRQHandler(void)
         EXTI->PR=1U<<14;
         ++g_mr.ready_edges;
         if (step<MR_MAX_STEPS) { CURRENT_RECORD.ready_tick=now_us(); }
-        ready_event=1;
     }
 }
 void EXTI9_5_IRQHandler(void)
@@ -953,7 +954,15 @@ static void timing_dump_poll(void)
         unsigned read_seen=sampled && timing.read_row==row;
         adc_line_pos=0;
 #if MR_LONG_RUN
-        if (adc_dump==6U) {
+        if (adc_dump==7U) {
+            /* Raw sample freezes on a fault. Bench samples are synthetic. */
+            adc_line_len=(unsigned)snprintf(adc_line,sizeof(adc_line),
+                "MT V bench=%u state=%lu fault=%lu mv=%u avg8=%lu samples=%u key=%u edges=%lu\n",
+                (unsigned)LIVE52_BENCH,(unsigned long)g_mr.state,(unsigned long)g_mr.fault,
+                (unsigned)supply_raw_mv,(unsigned long)((supply_sum*36300U+16384U)/32768U),
+                (unsigned)supply_count,(unsigned)((GPIOA->IDR>>5)&1U),(unsigned long)g_mr.ready_edges);
+            adc_dump=5U;
+        } else if (adc_dump==6U) {
             adc_line_len=(unsigned)snprintf(adc_line,sizeof(adc_line),
                 "MT RT links=%u hi=%lu lo=%lu n=%lu checked_us=%lu row=%lu ack_us=%lu boundary_us=%lu fault=%lu\n",
                 (unsigned)LIVE52_FAST_LINKS,(unsigned long)(g_mr.session>>32),
@@ -1031,6 +1040,10 @@ static void dump_poll(void)
             adc_dump=1; dump_index=0; adc_line_pos=adc_line_len=0;
         }
 #if MR_LONG_RUN
+        if (value=='V' && !adc_dump && !dump_active &&
+            ((g_mr.state==MR_WAIT_START && !key_request) || g_mr.state==MR_FAULT || g_mr.state==MR_DONE)) {
+            adc_dump=7U; adc_line_pos=adc_line_len=0;
+        }
         if (value=='J' && !adc_dump && !dump_active &&
             (g_mr.state==MR_FAULT || g_mr.state==MR_DONE)) {
             adc_dump=6U; adc_line_pos=adc_line_len=0;
@@ -1251,7 +1264,7 @@ static int first_sample_still(int32_t pos, int32_t angle)
     TIM2->DIER &= ~2U;
     TIM2->SR=0xfffdU;
     EXTI->IMR &= ~(1U<<14);
-    adc_done=ready_event=0;
+    adc_done=0;
     key_ready=0;
     key_request=capture_retry=hello_due=1;
     key_after_count=pre_count;
@@ -1465,10 +1478,12 @@ void MrPoll(void)
                (!have_cs || elapsed(last_cs)>=100U)) {
         (void)begin_spi(MR_MEAS,MR_SEND_Y,MR_WAIT_RESULT);
     } else if (g_mr.state==MR_WAIT_RESULT) {
-        if (spi_done) { spi_done=0; CURRENT_RECORD.y_sent=last_cs; }
+        if (spi_done) {
+            spi_done=0; CURRENT_RECORD.y_sent=last_cs;
+            result_ready.tracking=0;
+        }
         if (!spi_active && elapsed(last_cs)>=100U &&
-            (ready_event || (GPIOA->IDR&(1U<<14)))) {
-            ready_event=0;
+            MrReadyHigh(&result_ready,now_us(),g_mr.ready_edges,GPIOA->IDR&(1U<<14))) {
             (void)begin_spi(MR_READ,MR_WAIT_RESULT,MR_READ_RESULT);
         }
     } else if (g_mr.state==MR_READ_RESULT && spi_done) {

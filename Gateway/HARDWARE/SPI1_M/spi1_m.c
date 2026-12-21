@@ -110,10 +110,31 @@ void GmCSIRQ(void)
     if (g_gm.error) { return; }
     if (!(GPIOA->IDR&GPIO_Pin_4)) {
         GPIOB->BRR=GPIO_Pin_8;
-        if (!armed || active) { fault(2); return; }
+        if (!armed || active) {
+            g_gm.cs_fault_kind=armed?2U:1U;
+            g_gm.cs_rx_left=DMA1_Channel2->CNDTR;
+            fault(2); return;
+        }
         active=1; return;
     }
-    if (!active) { fault(2); return; }
+    if (!active) {
+        /* Both edges of a short idle pulse may coalesce into one EXTI.
+         * Only a completely idle interface may stay armed. Never consume,
+         * rearm, clear READY or change any deadline on this path. */
+        status=SPI1->SR; flags=DMA1->ISR;
+        if (armed && (SPI1->CR1&SPI_CR1_SPE) &&
+            (DMA1_Channel2->CCR&DMA_CCR1_EN) && (DMA1_Channel3->CCR&DMA_CCR1_EN) &&
+            !(flags&(DMA_ISR_TEIF2|DMA_ISR_TEIF3)) &&
+            !(status&(SPI_SR_BSY|SPI_SR_RXNE|SPI_SR_OVR|SPI_SR_MODF|SPI_SR_CRCERR)) &&
+            DMA1_Channel2->CNDTR==65U && DMA1_Channel3->CNDTR>=63U &&
+            (GPIOA->IDR&GPIO_Pin_4)) {
+            ++g_gm.idle_cs_edges;
+            return;
+        }
+        g_gm.cs_fault_kind=3U;
+        g_gm.cs_rx_left=DMA1_Channel2->CNDTR;
+        fault(2); return;
+    }
 #if !THREE_BOARD_IP570_DRIVE
     started=Timebase_Microseconds();
 #endif

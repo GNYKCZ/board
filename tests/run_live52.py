@@ -21,6 +21,10 @@ files = ['tests/live52_replay.c', 'Gateway/APP/gateway.c', 'Gateway/APP/session.
 files += ['Common/'+x+'.c' for x in ('field','wire','wire_identity','wire_self_test',
                                     'secure_compute','round_runtime','material_pool','p2_client')]
 Path('Build').mkdir(exist_ok=True)
+ready = 'Build/live52_ready.exe'
+subprocess.run([gcc, '-std=c99', '-Wall', '-Werror', 'tests/live52_ready.c', '-o', ready], check=True)
+subprocess.run([ready], check=True)
+print('PASS READY gate, early edge, short pulses and timer wrap')
 exe = 'Build/live52_replay.exe'
 subprocess.run([gcc, *flags, *files, '-o', exe], check=True)
 for case in ['replay', 'crc', 'epoch', 'deadline', 'invalid-word']:

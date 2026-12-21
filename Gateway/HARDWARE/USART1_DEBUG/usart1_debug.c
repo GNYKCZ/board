@@ -157,6 +157,9 @@ static void make_timing(void)
         }
         timing_value(" fault=",t->fault); timing_value(" mfault=",t->m_fault);
         timing_value(" spi=",t->spi_error); timing_value(" flow=",t->flow);
+        timing_value(" idle_cs=",g_gm.idle_cs_edges);
+        timing_value(" cs_fault=",g_gm.cs_fault_kind);
+        timing_value(" cs_rx_left=",g_gm.cs_rx_left);
     }
     --timing_manual;
     end_line();
