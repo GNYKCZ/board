@@ -130,6 +130,60 @@
 #ifndef LIVE52_RETRY
 #define LIVE52_RETRY 0
 #endif
+#if LIVE52_SHARED_RETRY
+#if !LIVE52_GUARD
+#error Shared retry requires Guard
+#endif
+#define MR_REPLAY_BEFORE_US 7500U
+#if LIVE52_BENCH
+/* One fault per 128 rows, cycling through the four eligible directions. */
+#define MR_INJECT_ROW(i,offset) (((i)+1U)%512U==(offset))
+#endif
+#endif
+#if LIVE52_GUARD && !LIVE52_COMPACT
+#error Guard requires compact RT07 frames
+#endif
+#if LIVE52_COMPACT
+#if !LIVE52_RECEIPT || MR_MAX_STEPS != 4096U
+#error Short frames require the 4096-step RT07 receipt build
+#endif
+#if LIVE52_MG1125
+#if !LIVE52_SHARED_RETRY
+#error MG1125 requires shared retry
+#endif
+#define MR_DATA_OFFSET 3U
+#define MR_MODE_BYTE (LIVE52_BENCH ? 0xf2U : 0xf1U)
+#define MR_SHORT_TYPE 2U
+/* Long startup frames retain the MG v2 header. Type 2 only exists there. */
+#define MrFrameType(p) ((p)[2]==2U && (p)[0]=='M' && (p)[1]=='G' ? (p)[3] : (p)[2])
+uint32_t MrBoundCrc(const uint8_t *data, uint32_t length, uint64_t session);
+void MrSealFor(uint8_t *frame, uint64_t session);
+void MrPut16(uint8_t *p, uint16_t v);
+uint16_t MrGet16(const uint8_t *p);
+#else
+#define MR_DATA_OFFSET 12U
+#if LIVE52_SHARED_RETRY
+#define MR_MODE_BYTE (LIVE52_BENCH ? 0xe2U : 0xe1U)
+#elif LIVE52_GUARD
+#define MR_MODE_BYTE (LIVE52_BENCH ? 0xd2U : 0xd1U)
+#else
+#define MR_MODE_BYTE (LIVE52_BENCH ? 0xc2U : 0xc1U)
+#endif
+void MrSeal(uint8_t *frame);
+#endif
+unsigned MrFrameBytes(uint8_t type);
+#else
+#define MR_DATA_OFFSET 32U
+#define MrSeal(frame) MrPut32((frame)+60,MrCrc((frame),60))
+#endif
+#if !LIVE52_MG1125
+#define MR_SHORT_TYPE 3U
+#define MrFrameType(p) ((p)[3])
+#define MrSealFor(frame,session) MrSeal(frame)
+#endif
+#if LIVE52_RECEIPT && (!LIVE52_RETRY || LIVE52_FAST_LINKS != 7)
+#error Receipt variant requires RT07 retry
+#endif
 #if LIVE52_RETRY && (!THREE_BOARD_IP570_DRIVE || !MR_LONG_RUN || IP570_SCHEDULE_REPLAY || IP570_LOCAL_EXPERIMENT || MR_INPUT_PUBLIC)
 #error Measurement retry requires the Live52 scheduling path
 #endif
@@ -138,7 +192,29 @@
 #error Bench requires the Live52 four-board scheduling path
 #endif
 /* Reject a mismatched live motor or gateway during the initial handshake. */
+#if LIVE52_MG1125
+#define MR_WIRE_PROFILE 0x52584236UL
+#elif LIVE52_SHARED_RETRY
+#define MR_WIRE_PROFILE 0x52584235UL
+#elif LIVE52_GUARD
+#define MR_WIRE_PROFILE 0x52584234UL
+#elif LIVE52_COMPACT
+#define MR_WIRE_PROFILE 0x52584233UL
+#elif LIVE52_RECEIPT
+#define MR_WIRE_PROFILE 0x52584232UL
+#else
 #define MR_WIRE_PROFILE (0x52544230UL + LIVE52_RETRY)
+#endif
+#elif LIVE52_MG1125
+#define MR_WIRE_PROFILE 0x52584D36UL
+#elif LIVE52_SHARED_RETRY
+#define MR_WIRE_PROFILE 0x52584D35UL
+#elif LIVE52_GUARD
+#define MR_WIRE_PROFILE 0x52584D34UL
+#elif LIVE52_COMPACT
+#define MR_WIRE_PROFILE 0x52584D33UL
+#elif LIVE52_RECEIPT
+#define MR_WIRE_PROFILE 0x52584D32UL
 #elif LIVE52_RETRY
 #define MR_WIRE_PROFILE 0x52544D31UL
 #elif IP570_SCHEDULE_REPLAY
@@ -225,7 +301,8 @@ int16_t MrLowSpeedTrim(MrLowSpeedState *state, int32_t position, int32_t angle, 
 #endif
 
 enum MrType { MR_HELLO=1, MR_START=2, MR_MEAS=3, MR_READ=4,
-              MR_RESULT=5, MR_VIRTUAL_APPLIED=6, MR_PREPARED=7, MR_APPLIED=8, MR_ARMED=9, MR_PREVIEW=10, MR_RESEND_MEAS=11 };
+              MR_RESULT=5, MR_VIRTUAL_APPLIED=6, MR_PREPARED=7, MR_APPLIED=8, MR_ARMED=9, MR_PREVIEW=10, MR_RESEND_MEAS=11, MR_CONFIRM=12,
+              MR_RESEND_READ=13, MR_REPLAY=14 };
 #if IP570_B_OPENLOOP
 #define MR_B_X_Q16 1310
 #define MR_B_GUARD_X_Q16 2621

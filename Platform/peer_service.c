@@ -23,7 +23,11 @@
 #elif THREE_BOARD_IP570_S0
 #include "peer_profile_ip570_drive3_s0.inc"
 #elif THREE_BOARD_IP570_VENDOR_MATCH == 8
+#if LIVE52_RECEIPT
+#include "../Build/receipt/peer.inc"
+#else
 #include "peer_profile_ip570_drive3_m_netdrive_qx26480.inc"
+#endif
 #elif THREE_BOARD_IP570_VENDOR_MATCH == 7
 #include "peer_profile_ip570_drive3_m_netdrive_qx22500.inc"
 #elif THREE_BOARD_IP570_VENDOR_MATCH == 6
@@ -410,13 +414,19 @@ static int next_round(void)
     g_peer_service.uart_phase=UART_CORRECTION_RX;
 #elif THREE_BOARD_IP570_STATE3
     {
-        FieldElement masks[SC_STATE];
+        FieldElement masks[SC_DRIVE_WORDS];
+#if !LIVE52_RECEIPT
         unsigned i;
+#endif
         if (!runtime_ready_to_start(&runtime) ||
             client_drive_masks(masks,drive_correction_seed,boot_epoch,runtime.step)!=0) { return -1; }
+#if LIVE52_RECEIPT
+        if (runtime_set_receipt(&runtime,runtime.step,masks)!=0) { return -1; }
+#else
         for (i=0U;i<SC_STATE;++i) {
             if (field_add(&runtime.state[i],&runtime.state[i],&masks[i])!=FIELD_OK) { return -1; }
         }
+#endif
         if (client_drive_ack_encode(g_client_tx,runtime.step,boot_epoch)!=0) { return -1; }
         g_peer_service.uart_phase=UART_CORRECTION_WAIT_PREFIX;
     }
@@ -549,15 +559,21 @@ static int spi_poll(void)
             const uint8_t *data=PeerSPI2_Data();
 #if THREE_BOARD_IP570_STATE3
             if (data[0]==CLIENT_DRIVE_SHARE_TAG) {
-                FieldElement shares[SC_STATE];
+                FieldElement shares[SC_DRIVE_WORDS];
+#if !LIVE52_RECEIPT
                 unsigned i;
+#endif
                 if (!boot_started || !drive_share_needed || received!=CLIENT_DRIVE_CORRECTION_BYTES ||
                     !runtime_ready_to_start(&runtime) ||
                     client_drive_share_decode(data,runtime.step,boot_epoch,shares)!=0 ||
                     PeerSPI2_Release()!=0) { return -1; }
+#if LIVE52_RECEIPT
+                if (runtime_set_receipt(&runtime,runtime.step,shares)!=0) { return -1; }
+#else
                 for (i=0U;i<SC_STATE;++i) {
                     if (field_add(&runtime.state[i],&runtime.state[i],&shares[i])!=FIELD_OK) { return -1; }
                 }
+#endif
                 drive_share_needed=0U;
                 schedule_event(g_peer_service.row,PEER_SCHEDULE_STATE);
                 if (listen_command()!=0) { return -1; }
@@ -651,6 +667,9 @@ static void boot_reset(unsigned error)
 static int prepare_runtime(void)
 {
     FieldElement initial[SC_PREFIX_WORDS];
+#if LIVE52_COMPACT
+    if (peer_first!=WIRE_FIRST_STEP || THREE_RUN_STEPS!=WIRE_STEP_COUNT) { return 11; }
+#endif
     if (load(initial,peer_initial_bytes,SC_PREFIX_WORDS)!=0) { return 11; }
     if (runtime_init(&runtime,BOARD_ROLE_P1?WIRE_P1:WIRE_P2,peer_first,initial,initial+SC_MATRIX_WORDS,
 #if BOARD_ROLE_P1
@@ -699,6 +718,9 @@ static int boot_command(const uint8_t *data,size_t length)
         if (data[0]!=INIT_P2_LO && data[0]!=INIT_P2_HI) { return -1; }
         {
             unsigned part=data[0]-INIT_P2_LO, bit=1U<<part;
+#if LIVE52_COMPACT
+            for (i=9U+INIT_PART_BYTES;i<BOOT_BYTES-2U;++i) { if (data[i]) { return -1; } }
+#endif
             if (initial_seen&bit) {
                 if (memcmp(initial_parts+INIT_PART_BYTES*part,data+9U,INIT_PART_BYTES)!=0) { return -1; }
             } else {

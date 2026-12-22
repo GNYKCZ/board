@@ -76,33 +76,48 @@ static void drive_share_header(uint8_t header[WIRE_DRIVE_SHARE_HEADER_BYTES], ui
                                uint64_t step, uint64_t epoch)
 {
     unsigned i;
+#if LIVE52_COMPACT
+    step-=WIRE_FIRST_STEP;
+    header[0]=tag;
+    header[1]=(uint8_t)(step>>8); header[2]=(uint8_t)step;
+    for (i=0U;i<8U;++i) {
+        header[WIRE_DRIVE_SHARE_HEADER_BYTES-1U-i]=(uint8_t)(epoch>>(8U*i));
+    }
+#else
     header[0]=tag;
     for (i=0U;i<8U;++i) {
         header[8U-i]=(uint8_t)(step>>(8U*i));
         header[16U-i]=(uint8_t)(epoch>>(8U*i));
     }
+#endif
 }
 
 int client_drive_share_encode(uint8_t frame[CLIENT_DRIVE_CORRECTION_BYTES], uint64_t step,
-                              uint64_t epoch, const FieldElement shares[SC_STATE])
+                              uint64_t epoch, const FieldElement shares[SC_DRIVE_WORDS])
 {
     unsigned i;
+#if LIVE52_COMPACT
+    if (!wire_step_valid(step)) { return -1; }
+#endif
     drive_share_header(frame,CLIENT_DRIVE_SHARE_TAG,step,epoch);
-    for (i=0U;i<SC_STATE;++i) {
+    for (i=0U;i<SC_DRIVE_WORDS;++i) {
         if (field_to_bytes_be(frame+WIRE_DRIVE_SHARE_HEADER_BYTES+i*FIELD_BYTES,&shares[i])!=FIELD_OK) { return -1; }
     }
     return client_uart_seal(frame,CLIENT_DRIVE_CORRECTION_BYTES);
 }
 
 int client_drive_share_decode(const uint8_t frame[CLIENT_DRIVE_CORRECTION_BYTES], uint64_t step,
-                              uint64_t epoch, FieldElement shares[SC_STATE])
+                              uint64_t epoch, FieldElement shares[SC_DRIVE_WORDS])
 {
     uint8_t header[WIRE_DRIVE_SHARE_HEADER_BYTES];
     unsigned i;
+#if LIVE52_COMPACT
+    if (!wire_step_valid(step)) { return -1; }
+#endif
     drive_share_header(header,CLIENT_DRIVE_SHARE_TAG,step,epoch);
     if (client_uart_check(frame,CLIENT_DRIVE_CORRECTION_BYTES)!=0 ||
         memcmp(header,frame,sizeof(header))!=0) { return -1; }
-    for (i=0U;i<SC_STATE;++i) {
+    for (i=0U;i<SC_DRIVE_WORDS;++i) {
         if (field_from_bytes_be(&shares[i],frame+sizeof(header)+i*FIELD_BYTES)!=FIELD_OK) { return -1; }
     }
     return 0;
@@ -110,6 +125,9 @@ int client_drive_share_decode(const uint8_t frame[CLIENT_DRIVE_CORRECTION_BYTES]
 
 int client_drive_ack_encode(uint8_t frame[CLIENT_DRIVE_CORRECTION_ACK_BYTES], uint64_t step, uint64_t epoch)
 {
+#if LIVE52_COMPACT
+    if (!wire_step_valid(step)) { return -1; }
+#endif
     drive_share_header(frame,CLIENT_DRIVE_CORRECTION_ACK,step,epoch);
     return client_uart_seal(frame,CLIENT_DRIVE_CORRECTION_ACK_BYTES);
 }
@@ -120,11 +138,13 @@ static void erase(void *memory, size_t length)
     while (length--) { *p++=0U; }
 }
 
-int client_drive_masks(FieldElement masks[SC_STATE], const uint8_t key[32],
+int client_drive_masks(FieldElement masks[SC_DRIVE_WORDS], const uint8_t key[32],
                        uint64_t epoch, uint64_t next_step)
 {
     uint8_t nonce[12]={'C','R','0','2'}, epoch_block[64];
-#if THREE_BOARD_IP570_VENDOR_MATCH == 8
+#if LIVE52_RECEIPT
+    nonce[2]='A'; nonce[3]='2';
+#elif THREE_BOARD_IP570_VENDOR_MATCH == 8
     nonce[2]='5'; nonce[3]='3';
 #endif
     WireSeedStream stream;
@@ -136,17 +156,18 @@ int client_drive_masks(FieldElement masks[SC_STATE], const uint8_t key[32],
     if (wire_chacha_block(epoch_block,key,nonce,1U)!=0) { return -1; }
     (void)wire_seed_stream_init_id(&stream,epoch_block,next_step,1U);
     erase(epoch_block,sizeof(epoch_block));
-    for (i=0U;i<SC_STATE;++i) {
+    for (i=0U;i<SC_DRIVE_WORDS;++i) {
         int status;
         do { status=wire_seed_field(&stream,&masks[i]); } while (status==0);
         if (status<0) { break; }
     }
     erase(&stream,sizeof(stream));
-    if (i!=SC_STATE) { erase(masks,SC_STATE*sizeof(*masks)); return -1; }
+    if (i!=SC_DRIVE_WORDS) { erase(masks,SC_DRIVE_WORDS*sizeof(*masks)); return -1; }
     return 0;
 }
 #endif
 
+#if !LIVE52_RECEIPT
 void client_drive_state_correction(int32_t delta_q16, int32_t r_delta_q16, int32_t correction[4])
 {
 #if THREE_BOARD_IP570_VENDOR_MATCH >= 3 && THREE_BOARD_IP570_VENDOR_MATCH != 8
@@ -167,3 +188,4 @@ void client_drive_state_correction(int32_t delta_q16, int32_t r_delta_q16, int32
     }
 #endif
 }
+#endif

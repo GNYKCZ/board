@@ -47,6 +47,10 @@ int Gateway_SubmitMeasurement(uint64_t step, const int32_t y_q16[2], uint32_t sa
 int Gateway_TakeOutput(uint64_t *step, int64_t *output_q32, uint32_t now);
 int Gateway_ConfirmApplied(uint64_t step, int accepted, uint32_t now);
 int Gateway_PrepareDriveMasks(uint64_t step, uint64_t epoch, uint32_t now);
+#if LIVE52_RECEIPT
+int Gateway_ConfirmVoltage(uint64_t step, uint64_t epoch, int32_t applied_q16, uint32_t now);
+#else
 int Gateway_ConfirmDriveApplied(uint64_t step, uint64_t epoch, int32_t delta_q16, int32_t r_delta_q16, uint32_t now);
+#endif
 enum GatewayFlow Gateway_State(void);
 #endif

@@ -157,10 +157,10 @@ static int spi_start(HardwarePending *lane, uint32_t now)
         spi_initialized = 1U;
     }
     switch (request->kind) {
-    case GW_IO_PERMIT: case GW_IO_QUERY: length = 19U; break;
+    case GW_IO_PERMIT: case GW_IO_QUERY: length = WIRE_P2_COMPACT_OVERHEAD; break;
     case GW_IO_MATERIAL: length = WIRE_P2_COMPACT_MAX_BYTES; break;
     case GW_IO_RESULT: length = WIRE_P2_COMPACT_RESULT_BYTES; break;
-    case GW_IO_CREDIT: length = 31U; break;
+    case GW_IO_CREDIT: length = WIRE_P2_COMPACT_STATUS_BYTES; break;
 #if THREE_BOARD_IP570_STATE3
     case GW_IO_DRIVE_CORRECTION: length = WIRE_P2_DRIVE_SHARE_BYTES; break;
 #endif

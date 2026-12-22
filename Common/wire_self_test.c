@@ -3,7 +3,7 @@
 #include <string.h>
 
 typedef struct {
-    uint8_t header[WIRE_HEADER_BYTES];
+    uint8_t header[9];
     const uint8_t *body;
     size_t count;
     WireRole sender;
@@ -38,6 +38,14 @@ uint32_t wire_self_test(void)
     }
     for (index = 0U; index < sizeof(WIRE_KATS) / sizeof(WIRE_KATS[0]); ++index) {
         const WireKat *kat = &WIRE_KATS[index];
+#if LIVE52_COMPACT
+        const uint8_t short_header[] = {kat->header[0], kat->header[7], kat->header[8]};
+#define KAT_HEADER short_header
+#define KAT_STEP (WIRE_FIRST_STEP + (kat->step & 0xffffU))
+#else
+#define KAT_HEADER kat->header
+#define KAT_STEP kat->step
+#endif
         size_t length, i;
         size_t count = kat->count;
         if (kat->tag == WIRE_PREFIX) { count = SC_PREFIX_WORDS; }
@@ -53,10 +61,10 @@ uint32_t wire_self_test(void)
             strcmp(round_id, kat->round_id) != 0) {
             errors |= UINT32_C(1) << 15;
         }
-        (void)memcpy(bytes, kat->header, WIRE_HEADER_BYTES);
+        (void)memcpy(bytes, KAT_HEADER, WIRE_HEADER_BYTES);
         (void)memcpy(bytes + WIRE_HEADER_BYTES, kat->body, body_length);
         if (wire_decode(&frame, kat->sender, kat->recipient, bytes, frame_length) != 0 ||
-            frame.tag != kat->tag || frame.step != kat->step || frame.body_length != body_length ||
+            frame.tag != kat->tag || frame.step != KAT_STEP || frame.body_length != body_length ||
             wire_decode_values(&frame, kat->sender, kat->recipient, values, count) != 0) {
             errors |= UINT32_C(1) << index;
             continue;
@@ -70,12 +78,14 @@ uint32_t wire_self_test(void)
             values[i] = expected;
         }
         if (wire_encode(bytes, sizeof(bytes), &length, kat->sender, kat->recipient,
-                        kat->tag, kat->step, values, count) != 0 ||
-            length != frame_length || memcmp(bytes, kat->header, WIRE_HEADER_BYTES) != 0 ||
+                        kat->tag, KAT_STEP, values, count) != 0 ||
+            length != frame_length || memcmp(bytes, KAT_HEADER, WIRE_HEADER_BYTES) != 0 ||
             memcmp(bytes + WIRE_HEADER_BYTES, kat->body, body_length) != 0) {
             errors |= UINT32_C(1) << index;
         }
     }
+#undef KAT_HEADER
+#undef KAT_STEP
     {
         WireFrame frame;
         bytes[0] = WIRE_OUTPUT;

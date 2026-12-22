@@ -27,6 +27,13 @@ class TimingTests(unittest.TestCase):
             retry_g = dict(g, retries=32, last_retry=4096, bad_row=4096, bad_type=3, bad_fields=16)
             retry_m = dict(m, resent=32, last_resent=4096)
             check(retry_g, retry_m)
+            for kind in (3, 4, 5, 12):
+                check(dict(retry_g, bad_type=kind), retry_m, shared=True)
+            for kind in (8, 11, 13, 14):
+                with self.assertRaises(ValueError):
+                    check(dict(retry_g, bad_type=kind), retry_m, shared=True)
+            with self.assertRaises(ValueError):
+                check(dict(retry_g, bad_type=4), retry_m)
             check(dict(g, retries=0, last_retry=0), dict(m, resent=0, last_resent=0))
             for bad in (g, dict(retry_g, retries=31), dict(retry_g, bad_fields=17)):
                 with self.assertRaises(ValueError):
@@ -34,6 +41,21 @@ class TimingTests(unittest.TestCase):
             path.write_text(path.read_text()*2)
             with self.assertRaises(ValueError):
                 record(path, 'MT RT ')
+
+    def test_compact(self):
+        before = estimate(7, 0, receipt=True)
+        after = estimate(7, 0, compact=True)
+        guarded = estimate(7, 0, guard=True)
+        self.assertAlmostEqual(guarded[0]-after[0], 24*8/2.25)
+        self.assertEqual(guarded[1:], after[1:])
+        slow = estimate(7, 0, mg1125=True)
+        self.assertAlmostEqual(slow[0]-guarded[0], 47*8/1.125 - 76*8/2.25)
+        self.assertAlmostEqual(slow[1]-guarded[1], 27*8/1.125 - 40*8/2.25)
+        self.assertEqual(slow[2:], guarded[2:])
+        self.assertAlmostEqual(after[0], 1508.0)
+        self.assertAlmostEqual(before[0]-after[0], 76*8/2.25 + 120 + 24*8/4.5)
+        self.assertAlmostEqual(before[1]-after[1], 24*8/2.25 + 60 + 12*8/4.5)
+        self.assertAlmostEqual(before[2]-after[2], 36*8/4.5)
 
     def test_wire(self):
         base = estimate(0, 75)

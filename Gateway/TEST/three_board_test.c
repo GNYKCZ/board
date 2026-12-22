@@ -21,7 +21,11 @@
 #elif THREE_BOARD_IP570_S0
 #include "three_session_ip570_drive3_s0.inc"
 #elif THREE_BOARD_IP570_VENDOR_MATCH == 8
+#if LIVE52_RECEIPT
+#include "../../Build/receipt/gateway.inc"
+#else
 #include "three_session_ip570_drive3_m_netdrive_qx26480.inc"
+#endif
 #elif THREE_BOARD_IP570_VENDOR_MATCH == 7
 #include "three_session_ip570_drive3_m_netdrive_qx22500.inc"
 #elif THREE_BOARD_IP570_VENDOR_MATCH == 6
@@ -123,6 +127,7 @@ static uint32_t next_sample;
 
 unsigned ThreeBoardTest_RandomBytes(void) { return random_offset; }
 #if THREE_BOARD_IP570_STATE3
+#if !LIVE52_RECEIPT
 /* The dealer can hold a full local window beyond the confirmed peer window.
  * The current step remains live until the applied PWM arrives. */
 enum { THIRD_MASK_WINDOW = 2U * REFILL_SLOTS + 1U };
@@ -144,6 +149,7 @@ int ThreeBoardTest_DriveThirdCorrection(unsigned index, int64_t requested_q32,
     *r_delta_q16=(int32_t)correction;
     return 0;
 }
+#endif
 #else
 int ThreeBoardTest_SetInitialState(const int32_t state[4])
 {
@@ -219,7 +225,7 @@ static int public_random(void *context, uint8_t *out, size_t length)
     result=wire_seed_read(&stream,out,SC_TRUNC_MASK_BYTES);
     memset(&stream,0,sizeof(stream));
     if (result!=0) { return -1; }
-#if THREE_BOARD_IP570_STATE3
+#if THREE_BOARD_IP570_STATE3 && !LIVE52_RECEIPT
     third_mask[(random_offset/SC_TRUNC_MASK_BYTES)%THIRD_MASK_WINDOW]=(uint16_t)((unsigned)out[2U*SC_TRUNC_MASK_STRIDE+SC_TRUNC_R_BYTES] | ((unsigned)out[2U*SC_TRUNC_MASK_STRIDE+SC_TRUNC_R_BYTES+1U]<<8));
 #endif
     random_offset+=SC_TRUNC_MASK_BYTES;
@@ -272,9 +278,9 @@ int ThreeBoardTest_Prepare(uint32_t now)
 #if !THREE_BOARD_IP570_STATE3
     row = missed_periods = sample_started = prepared_reported = 0U;
 #endif
-#if THREE_BOARD_IP570_STATE3
+#if THREE_BOARD_IP570_STATE3 && !LIVE52_RECEIPT
     if (memcmp(three_matrix[2],three_matrix[3],sizeof(three_matrix[2]))!=0) { return -1; }
-#elif THREE_BOARD_LONG_RUN
+#elif THREE_BOARD_LONG_RUN && !THREE_BOARD_IP570_STATE3
     memcpy(reference_state, three_initial, sizeof(reference_state));
 #endif
     if (Gateway_LoadSession(&config, GatewayLinks_Driver(), now) != 0) { return -1; }

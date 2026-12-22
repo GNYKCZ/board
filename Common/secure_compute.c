@@ -30,7 +30,7 @@ static int prefix_impl(SecureMatrixRound *round, uint8_t party, const FieldEleme
     if (round == NULL || round->phase != EMPTY) { return -1; }
     sc_abort(round);
     if (party > 1U || out == NULL || !valid(matrix, SC_ROWS * SC_INNER) ||
-        !valid(state, SC_STATE) || !valid(u, SC_ROWS * SC_INNER) || !valid(v, SC_INNER) ||
+        !valid(state, SC_PREFIX_INPUTS) || !valid(u, SC_ROWS * SC_INNER) || !valid(v, SC_INNER) ||
         (cached!=NULL && !valid(cached,SC_ROWS*SC_INNER))) { return -1; }
     /* valid() checks all inputs before use. Internal P255 operations
      * preserve canonical residues, including when an operand aliases out. */
@@ -41,7 +41,7 @@ static int prefix_impl(SecureMatrixRound *round, uint8_t party, const FieldEleme
         if (cached!=NULL) { round->prefix[i]=cached[i]; }
         else { p255_sub(&round->prefix[i], &matrix[i], &u[i]); }
     }
-    for (i = 0U; i < SC_STATE; ++i) {
+    for (i = 0U; i < SC_PREFIX_INPUTS; ++i) {
         unsigned offset = SC_ROWS * SC_INNER + i;
         p255_sub(&round->prefix[offset], &state[i], &v[i]);
     }
@@ -79,17 +79,17 @@ int sc_open_prefix(SecureMatrixRound *round, const FieldElement *peer)
             /* 公开交叉项只归 party 0。整行最多10项后统一约简。 */
             if (round->party == 0U) { p255_add(&left, &left, e); }
             field_acc_product_canonical(&sum, e, &round->v[col]);
-            if (col < SC_STATE) {
+            if (col < SC_PREFIX_INPUTS) {
                 field_acc_product_canonical(&sum, &left, &round->prefix[SC_ROWS * SC_INNER + col]);
             } else {
-                round->suffix[row * SC_INPUT + col - SC_STATE] = left;
+                round->suffix[row * SC_INPUT + col - SC_PREFIX_INPUTS] = left;
             }
         }
         (void)field_acc_finish(&round->base[row],&sum);
     }
     /* 只保留测量对应的 V 分量，释放 U/V 工作区供后续阶段复用。 */
     for (i = 0U; i < SC_INPUT; ++i) {
-        round->input_mask[i] = round->v[SC_STATE + i];
+        round->input_mask[i] = round->v[SC_PREFIX_INPUTS + i];
     }
     round->u = NULL;
     round->v = NULL;
@@ -143,10 +143,19 @@ int sc_trunc_prepare(SecureTruncationRound *round, uint8_t party, const FieldEle
     for (i = 0U; i < SC_STATE; ++i) {
         FieldElement mask;
         /* base=m_i+r'_i，掩码为 base+2^16*r_i，只有 P1 加半单位。 */
+#if LIVE52_COMPACT
+        /* All three arrays passed valid() above. Use the same canonical
+         * operations without repeating input checks on every temporary. */
+        p255_add(&round->base[i], &raw[i], &r_prime[i]);
+        p255_scale(&mask, &r[i]);
+        p255_add(&mask, &mask, &round->base[i]);
+        if (party == 0U) { p255_add(&mask, &mask, &half); }
+#else
         (void)field_add(&round->base[i], &raw[i], &r_prime[i]);
         (void)field_scale_q16(&mask, &r[i]);
         (void)field_add(&mask, &mask, &round->base[i]);
         if (party == 0U) { (void)field_add(&mask, &mask, &half); }
+#endif
         round->masked[i] = mask;
     }
     round->party = party;
@@ -199,7 +208,12 @@ int sc_finish(SecureMatrixRound *round, const FieldElement *peer, FieldElement *
     sc_abort(round);
     if (out == NULL || !valid(peer, SC_INPUT)) { return -1; }
     for (col = 0U; col < SC_INPUT; ++col) {
+#if LIVE52_COMPACT
+        /* sc_suffix set input_mask and valid() checked the entire peer vector. */
+        p255_add(&opened[col], &round->input_mask[col], &peer[col]);
+#else
         (void)field_add(&opened[col], &round->input_mask[col], &peer[col]);
+#endif
     }
     for (row = 0U; row < SC_ROWS; ++row) {
         FieldAccumulator sum;

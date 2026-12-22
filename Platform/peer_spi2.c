@@ -51,7 +51,7 @@ static int arm(const uint8_t *bytes, size_t length)
     int result = -1;
     __disable_irq();
     if (g_peer_spi2.state == PEER_SPI2_IDLE && !g_peer_spi2.error &&
-        (GPIOB->IDR & GPIO_Pin_12) && length <= WIRE_P2_TRANSFER_MAX_BYTES && (bytes == NULL || length >= 19U)) {
+        (GPIOB->IDR & GPIO_Pin_12) && length <= WIRE_P2_TRANSFER_MAX_BYTES && (bytes == NULL || length >= WIRE_P2_COMPACT_OVERHEAD)) {
         stop_bus(); (void)SPI2->DR; (void)SPI2->SR;
         memset(tx,0,sizeof(tx));
         if (bytes == NULL && listen_reply != NULL) { memcpy(tx,listen_reply,BOOT_BYTES); }
@@ -126,7 +126,7 @@ void PeerSPI2_CSIRQ(void)
     }
     g_peer_spi2.received=received;
     if ((g_peer_spi2.transmitting && received != g_peer_spi2.expected) ||
-        (!g_peer_spi2.transmitting && (received<19U || received>WIRE_P2_TRANSFER_MAX_BYTES))) { fault(PEER_SPI2_LENGTH); return; }
+        (!g_peer_spi2.transmitting && (received<WIRE_P2_COMPACT_OVERHEAD || received>WIRE_P2_TRANSFER_MAX_BYTES))) { fault(PEER_SPI2_LENGTH); return; }
     stop_bus();
     g_peer_spi2.state=PEER_SPI2_DONE;
 }

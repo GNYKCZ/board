@@ -54,7 +54,10 @@ int runtime_init(RoundRuntime *rt, WireRole role, uint64_t step,
         if (!field_is_canonical(&state[i])) { return -1; }
     }
     memcpy(rt->matrix, matrix, sizeof(rt->matrix));
-    memcpy(rt->state, state, sizeof(rt->state));
+    memcpy(rt->state, state, sizeof(rt->pending));
+#if LIVE52_RECEIPT
+    rt->receipt_ready = 1U;
+#endif
     rt->role = role;
     rt->pool = pool;
     if (pool != NULL) { material_init(pool, binding, step); }
@@ -69,6 +72,17 @@ int runtime_ready_to_start(const RoundRuntime *rt)
     return rt != NULL && rt->phase == IDLE && rt->step == rt->state_version && rt->step != UINT64_MAX;
 }
 
+#if LIVE52_RECEIPT
+int runtime_set_receipt(RoundRuntime *rt, uint64_t step, const FieldElement *share)
+{
+    if (!runtime_ready_to_start(rt) || rt->step != step || rt->receipt_ready ||
+        share == NULL || !field_is_canonical(share)) { return -1; }
+    rt->state[SC_STATE] = *share;
+    rt->receipt_ready = 1U;
+    return 0;
+}
+#endif
+
 int runtime_start_cached(RoundRuntime *rt, uint64_t material_step, const FieldElement *u,
                   const FieldElement *v, uint8_t *tx, size_t cap, size_t *written, const FieldElement *cached)
 {
@@ -76,6 +90,10 @@ int runtime_start_cached(RoundRuntime *rt, uint64_t material_step, const FieldEl
     if (!runtime_ready_to_start(rt) || material_step != rt->step) {
         return fail(rt);
     }
+#if LIVE52_RECEIPT
+    if (!rt->receipt_ready) { return fail(rt); }
+    rt->receipt_ready = 0U;
+#endif
     memset(&rt->compute, 0, sizeof(rt->compute));
     if (rt->pool != NULL) {
         rt->correction = material_claim(rt->pool, rt->step);
@@ -178,7 +196,7 @@ static int stage_matrix(RoundRuntime *rt, FieldElement scratch[SC_PREFIX_WORDS])
 static void commit_if_ready(RoundRuntime *rt)
 {
     if ((rt->ready_flags & (READY_SENT | READY_RECEIVED)) == (READY_SENT | READY_RECEIVED)) {
-        memcpy(rt->state, rt->pending, sizeof(rt->state));
+        memcpy(rt->state, rt->pending, sizeof(rt->pending));
         ++rt->state_version;
         /* 保持 step 为已提交轮次，直到该轮输出传输结束。 */
         rt->phase = OUTPUT;
