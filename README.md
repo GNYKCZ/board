@@ -1,6 +1,8 @@
 # IP570 Profile 52 S2 · RT07 单次重发基线
 
-当前四板实驱基线为 **Live52RT07Retry**，标签为 `live52-rt07-retry`。直接编译下列 Keil 工程，或运行 `python tools/build_live52.py`。使用同一套 [G、M、P1、P2 实测 HEX 和校验清单](firmware/live52-rt07-retry/README.md)。
+**最新实驱验证**　[MG1125 GPIO10](docs/LIVE52_DRIVE.md#gpio10-drive) 于 2026-12-22 完成 4096 拍，零故障、零重发，最小命令余量 5.359 ms。使用 `python tools/build_live52.py --gpio10` 生成四板实驱包，附加 `--bench` 可构建禁用电机的版本。
+
+默认 Keil 工程和无参数构建的四板实驱基线为 **Live52RT07Retry**，标签为 `live52-rt07-retry`。直接编译下列 Keil 工程，或运行 `python tools/build_live52.py`。使用同一套 [G、M、P1、P2 实测 HEX 和校验清单](firmware/live52-rt07-retry/README.md)。
 
 G↔P1 为 1 Mbit/s，P1↔P2 和 G↔P2 为 4.5 MHz，M↔G 为 2.25 MHz。测量帧仅 CRC 失败时允许一次受时限约束的重发。使用公开测试种子，尚未加入主动篡改防护。
 

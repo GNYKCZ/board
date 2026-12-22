@@ -284,4 +284,31 @@ python tests/test_live52_retry.py --gpio10
 python tests/test_live52_reject.py Live52RT07RetryReceiptCompactGuardSharedMG1125GPIO10 Live52Bench07RetryReceiptCompactGuardSharedMG1125GPIO10
 ```
 
-主机协议回放和预算工具沿用 `--mg1125`。GPIO10 仅完成离线验证，见 `Build/mg1125-gpio10-verification.txt`。
+主机协议回放和预算工具沿用 `--mg1125`。下方记录实驱首轮结果。
+
+<a id="gpio10-drive"></a>
+
+### GPIO10 实驱首轮 · 2026-12-22
+
+使用 `python tools/build_live52.py --gpio10` 构建四板实驱包。G、M 更新并读回核验，P1、P2 原有固件与目标一致。由 M 板 PA5 触发，实驱会话 17/2 完成 4096 拍，G、M 均报告正常结束。本次直接进行实驱，未另跑 GPIO10 无电机实板轮次。
+
+| 指标 | 实测 |
+|---|---:|
+| 采样间隔最小值 / 最大值 | 20000 / 20000 µs |
+| M 最晚命令检查 / 最小余量 | 3641 / 5359 µs（第 1398 拍） |
+| 最晚施加边界 / 距上限余量 | 10006 / 144 µs |
+| 最晚回执 / 最小余量 | 10236 / 1764 µs |
+| G 重发 / M 重发 | 0 / 0 |
+| SPI 错误 / 片选故障 / M 帧错误 | 0 / 0 / 0 |
+| 补料次数 / 缺料 / 无效材料 | 4094 / 0 / 0 |
+
+最大绝对摆角为 0.33834°，最大绝对位置偏移为 10.986 mm。第 2049 至 4096 拍的位置读数均为 −10.986 mm。单次完成不能证明长期可靠性，也不能确定前一版第 33 拍故障的物理成因。
+
+以下是本轮四板实驱 HEX 文件的 SHA-256。在独立工作目录从合并提交 `76f7f05` 重新构建后，四份 HEX 均与实测版本逐字节一致，解析后的程序区也与板端读回一致。请用这些校验值区分 GPIO10 和相同协议号的原 MG1125。
+
+| 文件 | SHA-256 |
+|---|---|
+| G.hex | `94f5b5b4e14bca7ace17e630a283b9bf2874e10f607df0a9ff300c829a5b1885` |
+| M.hex | `bb4432bea271ce740eba6e73a732dffb4512876d83826fd566561de96f14c492` |
+| P1.hex | `1db73a4495bfd595cc5027a4477d810245a66a672da5e78ee5197367b427d317` |
+| P2.hex | `0b4b1f9381ad29d268be0c2336efcf66061f59a17df3748d5e7bb6e9dadbadd8` |
