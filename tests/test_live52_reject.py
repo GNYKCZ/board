@@ -9,7 +9,7 @@ from bench_live52 import Image, ROOT, RAM
 
 
 def check(target):
-    slow = target.removesuffix('GPIO10').endswith('ReceiptCompactGuardSharedMG1125')
+    slow = target.removesuffix('CPlus').removesuffix('GPIO10').endswith('ReceiptCompactGuardSharedMG1125')
     shared = slow or target.endswith('ReceiptCompactGuardShared')
     guard = shared or target.endswith('ReceiptCompactGuard')
     short = guard or target.endswith('ReceiptCompact')

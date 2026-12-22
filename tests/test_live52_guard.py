@@ -7,7 +7,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from bench_live52 import Image, ROOT, RAM
 
-GPIO10 = "--gpio10" in sys.argv
+CPLUS = '--cplus' in sys.argv
+GPIO10 = CPLUS or "--gpio10" in sys.argv
 MG1125 = GPIO10 or "--mg1125" in sys.argv
 SHARED = MG1125 or "--shared" in sys.argv
 SLOT, MEAS, APPLIED = (15, 17, 27) if MG1125 else (24, 28, 40)
@@ -25,6 +26,8 @@ if MG1125:
     PROFILE += 1
 if GPIO10:
     TARGET += "GPIO10"
+if CPLUS:
+    TARGET += "CPlus"
 IMAGES = {role: (ROOT / folder / "Build" / TARGET / (role+".axf")).read_bytes()
           for role, folder in (("G", "Gateway"), ("M", "motor/USER"))}
 TIM2, CCR1 = 0x40000024, 0x40000034

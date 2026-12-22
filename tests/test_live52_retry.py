@@ -7,7 +7,8 @@ import zlib
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
 from bench_live52 import Image, ROOT, RAM
 
-GPIO10 = '--gpio10' in sys.argv
+CPLUS = '--cplus' in sys.argv
+GPIO10 = CPLUS or '--gpio10' in sys.argv
 MG1125 = GPIO10 or '--mg1125' in sys.argv
 SHARED = MG1125 or '--shared' in sys.argv
 GUARD = SHARED or '--guard' in sys.argv
@@ -56,6 +57,8 @@ def image(board):
         target += 'MG1125'
     if GPIO10:
         target += 'GPIO10'
+    if CPLUS:
+        target += 'CPlus'
     im = Image(ROOT / folder / 'Build' / target / (board+'.axf'))
     im.cpu.mem_map(0x40000000, 0x21000)
     return im
