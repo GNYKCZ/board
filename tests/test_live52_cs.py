@@ -7,8 +7,11 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
 from bench_live52 import Image, ROOT
 
-GPIO10 = '--gpio10' in sys.argv
-if GPIO10:
+CPLUS = '--cplus' in sys.argv
+GPIO10 = CPLUS or '--gpio10' in sys.argv
+if CPLUS:
+    sys.argv.remove('--cplus')
+if '--gpio10' in sys.argv:
     sys.argv.remove('--gpio10')
 MG1125 = GPIO10 or '--mg1125' in sys.argv
 if '--mg1125' in sys.argv:
@@ -35,6 +38,8 @@ if MG1125:
     TARGET += 'MG1125'
 if GPIO10:
     TARGET += 'GPIO10'
+if CPLUS:
+    TARGET += 'CPlus'
 
 EXTI_PR = 0x40010414
 GPIOA_IDR = 0x40010808

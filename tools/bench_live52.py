@@ -128,7 +128,11 @@ if __name__ == '__main__':
                         help='compare a non-retry RT build instead of the default RT07Retry')
     parser.add_argument('--receipt', action='store_true', help='compare RT07 receipt with local RT07 retry')
     parser.add_argument('--compact', action='store_true', help='compare compact against two-state RT07')
+    parser.add_argument('--cplus', action='store_true', help='compare GPIO10 with its CPlus build')
     args = parser.parse_args()
+    if args.cplus:
+        print('GPIO10 -> GPIO10CPlus, simulated Thumb instruction counts (not CPU cycles)')
+    args.compact |= args.cplus
     args.receipt |= args.compact
     if args.receipt and args.links is not None:
         parser.error('--receipt uses RT07')
@@ -136,13 +140,15 @@ if __name__ == '__main__':
     reference = '70f9a909a439d8b5e342695bfc4f7f28020bb460'
     for board in ('M', 'P1'):
         target = projects[board]['target'] if args.links is None else f'Live52RT{args.links:02d}'
-        if args.compact:
+        if args.cplus:
+            target += 'ReceiptCompactGuardSharedMG1125GPIO10'
+        elif args.compact:
             target += 'Receipt'
         if args.receipt:
             axf = (ROOT / projects[board]['project']).parent / 'Build' / target / f'{board}.axf'
             if not axf.exists():
-                parser.error('Build the baseline first with python tools/build_live52.py')
-            target += 'Compact' if args.compact else 'Receipt'
+                parser.error(f'Build the baseline first: missing {axf}')
+            target += 'CPlus' if args.cplus else 'Compact' if args.compact else 'Receipt'
         else:
             try:
                 axf = subprocess.check_output(

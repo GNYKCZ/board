@@ -65,6 +65,8 @@ void p255_encode(uint8_t out[32], const P255 *x)
     }
 }
 
+/* The CPlus build links these four entry points from p25519_m3.s. */
+#if !defined(LIVE52_CPLUS) || !LIVE52_CPLUS
 void p255_add(P255 *out, const P255 *a, const P255 *b)
 {
     P255 x;
@@ -135,6 +137,8 @@ void p255_acc_finish(P255 *out, const P255Accumulator *acc)
     }
     normalize(out,&result);
 }
+
+#endif
 
 void p255_scale(P255 *out, const P255 *x)
 {
