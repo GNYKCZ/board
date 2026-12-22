@@ -259,13 +259,23 @@ int p2_client_publish(P2Client *client)
 {
     uint8_t application[WIRE_HEADER_BYTES + FIELD_BYTES];
     size_t length;
+#if !LIVE52_COMPACT
     FieldElement output;
+#endif
     if (client == NULL || !client->active) { return -1; }
     if (!client->applied || client->status_pending || client->result_pending ||
         runtime_emit(client->runtime, WIRE_OUTPUT, application, sizeof(application), &length) != 0 ||
         length != sizeof(application) ||
+#if LIVE52_COMPACT
+        /* runtime_emit already encoded and checked the canonical output. */
+        !client->compact || client->runtime->step != client->base ||
+        wire_p2_compact_encode(client->result, sizeof(client->result), client->binding,
+                               WIRE_P2_COMPACT_COMMITTED, client->base,
+                               application + WIRE_HEADER_BYTES, FIELD_BYTES) != 0) {
+#else
         field_from_bytes_be(&output, application + WIRE_HEADER_BYTES) != FIELD_OK ||
         encode_result(client, client->result, &output) != 0) {
+#endif
         return fail(client);
     }
     client->result_pending = 1U;

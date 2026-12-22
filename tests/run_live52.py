@@ -1,5 +1,7 @@
 """Build and run public loopback and numeric regressions on the host."""
+import argparse
 import ctypes as ct
+import sys
 from itertools import product
 from pathlib import Path
 import random
@@ -10,6 +12,24 @@ import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[1]
 os.chdir(ROOT)
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--compact", action="store_true")
+parser.add_argument("--receipt", action="store_true")
+parser.add_argument("--trace", type=Path, action="append", default=[], help="RT07 trace.log for paired replay")
+parser.add_argument("--guard", action="store_true")
+parser.add_argument("--shared", action="store_true")
+parser.add_argument("--mg1125", action="store_true")
+args = parser.parse_args()
+args.shared |= args.mg1125
+args.guard |= args.shared
+args.compact |= args.guard
+receipt = args.receipt or args.compact
+if args.trace and not receipt:
+    parser.error("--trace requires --receipt")
+if receipt:
+    sys.path.insert(0, str(ROOT / "tools"))
+    from live52_receipt import generate
+    generate()
 gcc = shutil.which('gcc') or 'D:/mingw64/bin/gcc.exe'
 os.environ['PATH'] = str(Path(gcc).parent) + os.pathsep + os.environ['PATH']
 target = ET.parse('Gateway/G.uvprojx').find('.//Cads/VariousControls')
@@ -21,17 +41,43 @@ files = ['tests/live52_replay.c', 'Gateway/APP/gateway.c', 'Gateway/APP/session.
          'Gateway/PROTOCOL/p1_link.c', 'Gateway/DIAGNOSTICS/records.c', 'motor/REMOTE/motor_wire.c']
 files += ['Common/'+x+'.c' for x in ('field','wire','wire_identity','wire_self_test',
                                     'secure_compute','round_runtime','material_pool','p2_client')]
+if receipt:
+    flags.append('-DLIVE52_RECEIPT=1')
+if args.mg1125:
+    flags.append('-DLIVE52_MG1125=1')
+if args.shared:
+    flags.append('-DLIVE52_SHARED_RETRY=1')
+if args.guard:
+    flags.append('-DLIVE52_GUARD=1')
+if args.compact:
+    files.append('Gateway/PROTOCOL/session_wire.c')
+    flags.append('-DLIVE52_COMPACT=1')
 Path('Build').mkdir(exist_ok=True)
 ready = 'Build/live52_ready.exe'
 subprocess.run([gcc, '-std=c99', '-Wall', '-Werror', 'tests/live52_ready.c', '-o', ready], check=True)
 subprocess.run([ready], check=True)
 print('PASS READY gate, early edge, short pulses and timer wrap')
-exe = 'Build/live52_replay.exe'
+variant = '_mg1125' if args.mg1125 else '_shared' if args.shared else '_guard' if args.guard else '_compact' if args.compact else '_receipt' if receipt else ''
+exe = f'Build/live52_replay{variant}.exe'
 subprocess.run([gcc, *flags, *files, '-o', exe], check=True)
-for case in ['replay', 'crc', 'epoch', 'deadline', 'invalid-word']:
+scenarios = ['replay', 'crc', 'epoch', 'deadline', 'invalid-word']
+if receipt:
+    scenarios.append('missing')
+for case in scenarios:
     subprocess.run([exe, case], check=True)
     print('PASS', case)
 
+
+if receipt:
+    from receipt_reference import check_algebra, compare
+    check_algebra()
+    reference = None
+    if args.compact and args.trace:
+        reference = 'Build/live52_replay_receipt.exe'
+        base_flags = [x for x in flags if x not in ('-DLIVE52_COMPACT=1', '-DLIVE52_GUARD=1', '-DLIVE52_SHARED_RETRY=1', '-DLIVE52_MG1125=1')]
+        subprocess.run([gcc, *base_flags, *files, '-o', reference], check=True)
+    for trace in args.trace:
+        compare(exe, trace, reference)
 
 # Check boundary encodings, aliases and full carry propagation independently.
 dll = Path('Build/live52_numeric.dll').resolve()
@@ -79,10 +125,11 @@ for case in range(1024):
 print('PASS field boundaries and 10240 multiply-accumulate checks')
 
 
-# Keep the boundary and one-use checks from the protocol fixture on the live three-state build.
+# Exercise all truncated lanes for the selected controller.
 if '-DTHREE_BOARD_IP570_STATE3=1' not in flags:
     raise RuntimeError('expected three-state Live52 build')
-vector = word * 3
+states = 2 if receipt else 3
+vector = word * states
 
 
 class TruncationRound(ct.Structure):
@@ -100,7 +147,7 @@ cases = list(product(*[(-lim, 0, lim-1) for lim in limits]))
 cases.extend(tuple(rng.randrange(-lim, lim) for lim in limits) for _ in range(1000))
 for k, case in enumerate(cases):
     # Distinct lane values also catch accidental reuse of the first row.
-    lanes = [case, cases[(k+1) % len(cases)], cases[(k+2) % len(cases)]]
+    lanes = [cases[(k+i) % len(cases)] for i in range(states)]
     shares = [[], []]
     for column in zip(*lanes):
         first = [rng.randrange(q) for _ in column]
@@ -122,4 +169,4 @@ for k, case in enumerate(cases):
     for i, (raw, _, offset) in enumerate(lanes):
         expected = (raw + offset + 32768) // 65536
         assert (value(outputs[0][i]) + value(outputs[1][i])) % q == expected % q
-print('PASS', len(cases), 'three-state truncation cases and duplicate-call rejection')
+print('PASS', len(cases), f'{states}-state truncation cases and duplicate-call rejection')

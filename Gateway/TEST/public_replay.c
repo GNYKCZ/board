@@ -1,4 +1,6 @@
+/* This standalone 25 ms fixture contains frozen, full-width wire images. */
 #include "public_replay.h"
+#if !LIVE52_COMPACT
 #include "wire_identity.h"
 #include "session.h"
 #include <string.h>
@@ -81,3 +83,4 @@ int client_replay_step(ClientRound *round, unsigned row, uint32_t sample_ms, int
     *output_q32 = output;
     return REPLAY_OK;
 }
+#endif

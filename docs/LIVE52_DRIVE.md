@@ -79,3 +79,209 @@ python tests/test_live52_retry.py
 ```
 
 三个 AXF 测试依赖 [实时优化文档](LIVE52_RT.md) 的 Unicorn 与 pyelftools。用寄存器快照和构造帧检查实际 AXF 的中断、坏帧识别、重发次数限制、拍号及截止保护，不模拟电气噪声。
+
+<a id="compact-drive"></a>
+## 2026-12-21 方案二紧凑版实驱候选测试
+
+`Live52RT07RetryReceiptCompact`，握手标识 `0x52584D33`。沿用 RT07 速率、控制周期、保护及单次测量重发条件。G、M 改写实驱固件，P1、P2 与紧凑无电机版一致，四板读回核验。两轮均未完成，不替换已归档基线。
+
+| 实际会话 | 完成 / 故障拍 | M 读完 / 检出故障 µs | G 预期 / 收到的 CRC 字节（传输顺序） | 位移绝对峰值 mm |
+| --- | --- | --- | --- | ---: |
+| 50/1 | 848 / 849 | 3044 / 3059 | D2287BA7 / 69143DD3 | 66.666 |
+| 52/3 | 765 / 766 | 3046 / 3061 | 833E58DF / 419F2C6F | 79.712 |
+
+两次 G 报 404，MR_READ 请求前 20 B 匹配，末尾 CRC 位序列等于预期右移一位。G 的结果发送缓冲区 CRC 正确，M 记录 read_valid=0、fault=5。故障发生于结果读取阶段，测量重发条件未触发。成功拍最大检查时间均为 3104 µs。第二轮在等待接管时发生重连与重启，初始就绪会话 51/1 已改变。位移峰值均早于故障。物理原因待波形验证。原始日志与故障快照在工作区 `outputs/live52-compact-drive-20261221-221425`。
+
+<a id="guard-drive"></a>
+
+## 方案二 Guard 候选版
+
+本版针对单向丢帧的风险。旧版离线注入发现，G 拒收 READ 时，M 若恰好收到完整的 RESULT，仍会安排本拍输出。两次实车记录中 M 也拒收了结果。现有数据不能证明外部扰动引起了 SPI 错位。
+
+1. M 发送 READ，同时接收 RESULT。M 检查模式、会话、拍号、CRC32 和电压范围，只暂存指令。测量的单次早期重发规则保持不变。
+2. G 收到合法 READ，且下一拍掩码准备成功后，把同一指令封装成 MR_CONFIRM，再拉高 READY。仅确认发送阶段使用单向传输，M 发 24 B 零提供时钟，G 用内部状态选择该阶段，检查传输长度和 SPI 错误。G 不把这些字节当作第二条请求。
+3. M 重新检查 READY 连续高电平至少 8 µs 和片选间隔至少 100 µs。确认帧须与暂存的 Q32 指令完全匹配，且类型、模式、会话、拍号和 CRC32 都有效。校验完成时间计入 checked_us。9 ms 之前通过才允许安排 10 ms 施加，回执期限仍为 12 ms。无确认时旧输出可能维持到 9 ms 超时，收到非法结果或确认时进入停机分支。G 仍须收到真实 APPLIED 才能推进。
+4. M 检查双向 DMA 计数、错误标志、TXE 及 BSY，每次传输沿用 600 µs 上限。G 在片选释放时有界等待 BSY 清零，持续忙记 SPI 错误 7。G 停机后屏蔽片选中断，避免后续 HELLO 造成次生错误。
+
+确认传输在 2.25 MHz 下耗时约 85.3 µs，另有至少 100 µs 片选间隔。间隔可与 G 处理重叠。命令纯传输预算由 1508.0 增至 1593.3 µs，不计间隔、CPU 和中断。实际余量用新版 M 的 `9000 - checked_us` 计算。增加确认不能修复线路错位或保证双方对后续传输故障同时知情。CRC 用于检错，当前原型仍使用公开测试种子。
+
+| 构建 | G、M 启动标识 | 运行模式 |
+| --- | --- | --- |
+| Live52Bench07RetryReceiptCompactGuard | 0x52584234 | 0xD2 |
+| Live52RT07RetryReceiptCompactGuard | 0x52584D34 | 0xD1 |
+
+```powershell
+python tools/build_live52.py --guard --bench
+python tools/build_live52.py --guard
+python tests/run_live52.py --guard
+python tests/test_live52_guard.py --bench
+python tests/test_live52_guard.py
+python tests/test_live52_cs.py --guard
+python tests/test_live52_retry.py --guard
+python tests/test_live52_reject.py Live52RT07RetryReceiptCompactGuard Live52Bench07RetryReceiptCompactGuard
+python tests/test_live52_budget.py
+python tools/live52_budget.py --guard
+```
+
+主机回放检查 4096 拍计算流程。Unicorn 运行两种 AXF 的真实 G、M 指令，外设寄存器和时刻由测试提供。第 849 和 766 拍按新模式重算 CRC 后注入相同的右移模式。原始 M 接收帧缺失，M 侧坏帧为模拟数据。测试覆盖正常施加与回执发起、单向错帧、缺失确认、指令不一致、8999/9000 µs 边界、SPI 收尾和首次故障留存。尚未上板。无电机四板日志可用 `python tools/check_live52_bench.py --guard <记录目录>` 核验。
+
+### 第一次故障的读取
+
+复位前读取。M 在故障状态接收串口大写 `F`，返回 320 个十六进制字符和换行，解码为 160 B。G 通过 ST-Link 按该 AXF 的 `g_gm_failure` 地址读取 160 B。前 32 B 按小端 8 个 uint32 解读，随后依次为 RX、TX 各 64 B，短帧仅使用实际传输长度内的内容。
+
+| 来源 | 前八个字段 |
+| --- | --- |
+| M 的 g_mr_failure | 故障码、状态、拍号、读取阶段、SPI SR、DMA ISR、RX 剩余、TX 剩余 |
+| G 的 g_gm_failure | 原因、阶段、拍号、SPI SR、DMA ISR、RX 剩余、TX 剩余、接收字节数 |
+
+M 读取阶段 0 为初始阶段，1 为等待确认，2 为读取确认。G 的底层中断错误可能没有业务阶段和拍号。G 在业务故障时留存最近的双向帧，单向确认的占位数据不覆盖 READ。中断发生在传输途中时仅分析已收到的部分。快照不跨复位。
+
+<a id="shared-retry"></a>
+
+## Guard Shared 四类帧共享一次限时重发
+
+`--shared` 在 Guard 上启用。G 和 M 需要同时更新。实驱启动标识为 `0x52584D35`、模式为 `0xE1`，无电机启动标识为 `0x52584235`、模式为 `0xE2`。P1、P2 的 HEX 与对应 Guard 一致。原 `--guard` 和无参数构建保留。
+
+正常拍仍按 MEAS、READ 与 RESULT 同时交换、CONFIRM、APPLIED 的顺序执行。每拍最多启动一次恢复。G 和 M 分别用本会话的 `last_retry_row` 和 `resent_row` 检查本拍是否已经用过机会。第 849 拍对应协议内的零基拍号 848。
+
+| 检错位置 | 允许的恢复 | 发起条件 |
+| --- | --- | --- |
+| G 收 MEAS | M 重发同一份已采测量，不重复采样 | 沿用原版从第 2 拍起、尚未提交计算、采样后小于 2 ms |
+| G 收 READ | 在原确认时隙发 MR_RESEND_READ，等待 M 的 MR_REPLAY | M 在采样后小于 7.5 ms 发起 |
+| M 收 RESULT | 先读完确认时隙，再请求重读结果 | 同上 |
+| M 收 CONFIRM | 请求重读结果并重新确认 | 同上 |
+
+仅对长度正确、类型、模式、会话和拍号均匹配的 CRC 错误开放。M 在 DMA 启动前复核时间。同一全双工交换的 READ 和 RESULT 都损坏时，优先按 READ 处理，合并为一次恢复。若两个独立时隙都损坏、重发又损坏、出现 SPI 或 DMA 故障、有效指令越界或各份有效指令不一致，保持停机保护。APPLIED、重发控制帧及没有收到有效帧的超时均不自动重试。CRC 的作用限于检错。
+
+**异常拍的结果恢复**。M 发送 MR_REPLAY，载荷为触发重读的帧类型。G 检查阶段与原因后，用缓存的原指令重新提供 RESULT。M 按原流程重新 READ 和获取 CONFIRM。G 若已准备好下一拍掩码，直接复用，避免重复准备。M 比对本拍先前所有校验通过的指令。恢复不重置计时、不重算控制器、不重复截断，仍须在 9 ms 前完成确认。10 ms 施加和 12 ms 回执期限保持不变。G 只在收到有效 APPLIED 后推进。失去确认时，上一拍输出可能维持到本拍 9 ms 保护动作。
+
+一次结果恢复额外传 3 × 24 B，2.25 MHz 下纯传输为 256 µs，另有至少三个 100 µs 片选间隔。总耗时还包括 READY、软件和中断延迟。正常读结果仍为两次 24 B 短传输。相同寄存器事件及轮询次数下，实驱 AXF 正常读结果和确认路径的 Thumb 指令数从 G 11863、M 3186 降至 G 11773、M 3093。此项比较不包含硬件等待时间。量化余量仍需 M 上板实测。
+
+### 离线验证与无电机测试
+
+```powershell
+python tools/build_live52.py --shared --bench
+python tools/build_live52.py --shared
+python tests/run_live52.py --shared
+python tests/test_live52_guard.py --shared
+python tests/test_live52_guard.py --shared --bench
+python tests/test_live52_guard.py --cost
+python tests/test_live52_guard.py --shared --cost
+python tests/test_live52_cs.py --shared
+python tests/test_live52_retry.py --shared
+python tests/test_live52_reject.py Live52RT07RetryReceiptCompactGuardShared Live52Bench07RetryReceiptCompactGuardShared
+python tests/test_live52_budget.py
+python tools/live52_budget.py --shared
+```
+
+无电机版每 128 拍注入一次，依次在 MEAS、READ、RESULT、CONFIRM 的首份帧上翻转 CRC 位，512 拍为一组。4096 拍预期共 32 次，各 8 次。实驱版无注入。无电机记录以 `python tools/check_live52_bench.py --shared <记录目录>` 核验。两端总次数与末次拍号应一致，最后应为第 4096 拍 CONFIRM，G 的 `bad_type=12`、`bad_fields=16`。类型 5 和 12 是 M 通过重读请求报告给 G 的故障。故障后首次快照读取方式同 Guard，M 读取阶段 3 表示等待发起重读。
+
+主机测试覆盖 4096 拍计算。ARM 仿真以受控寄存器和业务状态检查重发链路、回执和时限。现场错位按新帧 CRC 重建，M 侧损坏为模拟注入。测试没有接通实物电机，也没有验证实际线路的干扰来源。
+
+<a id="shared-drive"></a>
+
+## 2026-12-22 Guard Shared 四板实测
+
+无电机通过，实驱第 3924 拍保护停机。两轮只更新 G 和 M，各板完整 64 KiB 读回核验。P1 为 COM12、P2 为 COM10、M 为 COM14、G 为 COM20 和 ST-Link。固件构建为 Live52Bench07RetryReceiptCompactGuardShared 和 Live52RT07RetryReceiptCompactGuardShared。记录目录为 `outputs/live52-shared-20261222-125810`。
+
+| 指标 | 无电机 5/1 | 实驱 9/2 |
+| --- | ---: | ---: |
+| 完成拍数 | 4096 | 3923 |
+| G / M 重发计数 | 32 / 32 | 0 / 0 |
+| M 最晚命令检查 | 4206 µs | 3613 µs |
+| 最小命令余量 | 4794 µs | 5387 µs |
+| 最小回执余量 | 1708 µs | 1809 µs |
+| 施加边界距 10150 µs 上限 | 44 µs | 144 µs |
+| 缺料 / 无效材料 | 0 / 0 | 0 / 0 |
+
+实驱时限统计仅覆盖完成拍。两轮采样间隔最小值和最大值都为 20000 µs。无电机每 128 拍轮换注入四类 CRC 故障，末次在第 4096 拍 CONFIRM。逐拍数值与上一版 Compact 无电机首轮完全一致，按 LF 结尾的数值行计算 SHA-256 为 `03c74e010fe365d14bd085f9b4b98863454406c646339db396704a5a5a7645e6`。
+
+### 第 3924 拍的两端快照
+
+M 采样后 3039 µs 结束首次读取，未收到有效确认。G 在 CS 释放时有界轮询后仍检测到 BSY，SPI SR 为 0x80，RX DMA 余量为 41，已收到 24 字节。G 先触发 SPI 错误 7，随后报 414。该帧没有进入应用层 CRC 重发流程。M 在阶段 1 等待确认，采样后 9003 µs 记录命令超时 12。本拍未提交新指令。故障拍供电采样为 12.329 V。
+
+| 方向 | 发送缓冲末 5 B | 接收缓冲末 5 B |
+| --- | --- | --- |
+| M → G READ | 00 B7 EB 2E F9 | 00 5B F5 97 7C |
+| G → M RESULT | FF 00 73 8A C7 | FE 00 E7 15 8E |
+
+双端发送缓存均通过软件 CRC32 校验，接收均失败。G 收到的末 4 B 与原序列右移 1 位一致，M 收到的末 5 B 与原序列左移 1 位一致。按 MSB 在先的单位错位模型，帧内从零计的第 136 至 159 位均可能，连续相同比特使具体位置无法唯一确定。这个现象与 G 侧多识别一次时钟边沿相符，实际波形及物理诱因仍未确认。实驱完成拍的最大绝对位置为 8.591 mm，最大绝对摆角为 0.35845°。日志没有外部扰动标记。
+
+用本次 AXF 和原始收发字节在 Unicorn 下重放，复现 G 7/414、M 12、双方零重发。对照仿真将首笔传输结束时的 BSY 设为已清除，并假设其后传输无误，双方一次重发后进入待施加状态。未改动实板保护，未追加实驱。下一步宜在 G 端同步采集 SCK、NSS、MOSI、MISO 波形。
+
+原始记录在各轮的 `summary.log`、`trace.log` 和 `M-tail.bin`。故障帧在实驱目录的 `G-failure.bin`、`M-failure.bin` 和 `fault-analysis.json`。转换后的 `data.csv` 按 mm、度和估算施加电压 V 列出完成拍，时间列按 20 ms 周期换算。故障拍未完成的字段在 `last24.csv` 留空。
+
+<a id="mg1125"></a>
+
+## MG1125 短帧候选版
+
+构建参数 `--mg1125` 启用 Guard Shared 的全部重发和保护逻辑。仅 G、M 启用 `LIVE52_MG1125`。M 的 SPI1 使用 72 MHz / 64，标称 1.125 MHz，G 仍是从机。G–P1 UART 为 1 Mbps，G–P2 和 P1–P2 SPI 均为 4.5 MHz。P1、P2 的 HEX 与对应 Shared 版本完全一致。
+
+| 版本 | 启动标识 | CRC 隐含模式 |
+| --- | --- | --- |
+| Live52Bench07RetryReceiptCompactGuardSharedMG1125 | 0x52584236 | 0xF2 |
+| Live52RT07RetryReceiptCompactGuardSharedMG1125 | 0x52584D36 | 0xF1 |
+
+G、M 必须配套。HELLO、PREVIEW、PREPARED、ARMED 和 START 沿用 64 B 长帧，含完整标识，按前 60 B 算 CRC32。运行帧采用小端编码，依次为 2 B 拍号（0 至 4095）、1 B 类型、载荷和 4 B CRC32。校验输入为 LE64(会话号)、模式字节、拍号、类型和载荷。会话和模式不占运行帧字节，首次使用时缓存前缀 CRC 状态，会话变更后更新。CRC 用于检错，不能提供对主动篡改的认证。
+
+| 传输 | 载荷 | 长度 | 标称线时 |
+| --- | --- | ---: | ---: |
+| MEAS | 两个 int32 测量和 uint16 采样时刻 | 17 B | 120.9 µs |
+| READ 双向交换 RESULT | 8 B 零占位，同时收到 Q32 指令 | 15 B | 106.7 µs |
+| CONFIRM | 重复核对 Q32 指令，M 提供零占位时钟 | 15 B | 106.7 µs |
+| APPLIED | Q32 请求、uint16 边界时刻、int32 PWM、uint32 母线毫伏、uint16 完成时刻 | 27 B | 192.0 µs |
+
+正常拍 74 B，标称纯传输 526.2 µs，较上一版 116 B、2.25 MHz 多 113.8 µs。命令检查前增加 64 µs，回执部分增加 49.8 µs。一次结果重读额外 45 B，纯传输 320 µs，另有至少三个 100 µs 的片选间隔。64 B 启动帧纯传输约 455.1 µs，单笔 600 µs 超时保持不变。时限和开销均需实板测量。
+
+会话或模式不一致会表现为 CRC 失败，无法单凭该帧区分旧会话和链路损坏。若拍号、类型和长度仍合法，可能消耗一次原有重发机会。校验失败的原始载荷不参与计算和施加。每拍最多一次恢复，测量重发须早于 2 ms，结果重读须早于 7.5 ms，最终命令检查须早于 9 ms。持续 BSY 仍触发 SPI 错误 7。未改变 GPIO 输出速度档位、施加时序、控制器或计算板协议。
+
+### 构建与离线验证
+
+```powershell
+python tools/build_live52.py --mg1125 --bench
+python tools/build_live52.py --mg1125
+python tests/run_live52.py --mg1125
+python tests/test_live52_guard.py --mg1125
+python tests/test_live52_guard.py --mg1125 --bench
+python tests/test_live52_cs.py --mg1125
+python tests/test_live52_retry.py --mg1125
+python tests/test_live52_reject.py Live52RT07RetryReceiptCompactGuardSharedMG1125 Live52Bench07RetryReceiptCompactGuardSharedMG1125
+python tests/test_live52_budget.py
+python tools/live52_budget.py --mg1125
+```
+
+主机回放可附加 `--trace <上一轮完整轨迹>`。ARM 仿真覆盖实际分频寄存器写入、启动长帧、会话与模式隔离、短帧错位、定时器回绕、重发及重复回执拒绝。离线汇总见 `Build/mg1125-verification.txt`。原版实驱首轮完成 32 拍，第 33 拍在读取结果时保护停机。无电机实测后使用 `python tools/check_live52_bench.py --mg1125 <记录目录>` 验证。
+
+<a id="gpio10"></a>
+
+## MG1125 GPIO10 对照版
+
+使用 `--gpio10` 自动启用 MG1125，仅在 G、M 定义 `LIVE52_MG_GPIO10=1`。产物名称追加 GPIO10，保留原版实测对应的 AXF 和固件包。两版沿用相同的启动标识，比较实测时请核对固件哈希及 manifest.json 中的 `motor_gpio_mhz`，仅凭串口协议号无法区分。P1、P2 的 HEX 与原 MG1125 完全相同。
+
+| 输出 | 引脚 | MG1125 | GPIO10 |
+|---|---|---:|---:|
+| SCK、MOSI | M PB3、PB5 | 50 MHz | 10 MHz |
+| MISO | G PA6 | 50 MHz | 10 MHz |
+| READY | G PB8 | 50 MHz | 10 MHz |
+| CS | M PA15 | 2 MHz | 2 MHz |
+
+保持 SPI 1.125 MHz、每拍 74 B 和约 526.2 µs 标称线时。输出档位仅在初始化时配置，未插入等待或修改电机 PWM、串口、重发和时限。仿真比较正常 READ 与 CONFIRM 两次交换的指令数，两版均为 G 11732、M 2984。此统计不包括物理边沿、DMA 延迟和空闲轮询。
+
+### 片选检查
+
+G 通过 PA4 的 EXTI4 双边沿中断观察硬件 NSS。无待处理位时直接返回。空闲时若两条边沿合并、最终仍读到高电平，只有 SPI、DMA、引脚和接收余量均通过原检查才允许继续等待，不能消费确认帧。一次有效低电平之后，如果有新的中断且再次读到低电平，现有快照无法排除帧被中断。即使 CNDTR 为 65，硬件也可能正在移入首字节。保留错误 2 和停机处理，不增加软件消抖或强制清除后续事件。
+
+以原 MG1125 实驱会话 13/1 第 33 拍为回归用例，模拟两次低电平中断和已记录的寄存器值，复现 G 错误 2/414、160 B 快照和 M 帧错误 5。对照组使用相同指令、正常片选和完整帧，进入待施加状态。模拟仅验证软件处置，不能确定线路毛刺、真实边沿数量或 GPIO 改动的实板效果。
+
+```text
+python tools/build_live52.py --gpio10
+python tools/build_live52.py --gpio10 --bench
+python tests/test_live52_guard.py --gpio10
+python tests/test_live52_guard.py --gpio10 --bench
+python tests/test_live52_guard.py --gpio10 --cost
+python tests/test_live52_cs.py --gpio10 -v
+python tests/test_live52_retry.py --gpio10
+python tests/test_live52_reject.py Live52RT07RetryReceiptCompactGuardSharedMG1125GPIO10 Live52Bench07RetryReceiptCompactGuardSharedMG1125GPIO10
+```
+
+主机协议回放和预算工具沿用 `--mg1125`。GPIO10 仅完成离线验证，见 `Build/mg1125-gpio10-verification.txt`。

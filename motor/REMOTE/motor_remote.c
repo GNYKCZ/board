@@ -74,7 +74,22 @@ static MrReadyGate result_ready;
 static unsigned resent_row, resend_count;
 #endif
 static volatile uint8_t spi_active, hello_due;
+#if LIVE52_GUARD
+static uint8_t hello_active;
+static volatile uint8_t dma_finished;
+enum { READ_INITIAL, WAIT_CONFIRM, FETCH_CONFIRM, SEND_REPLAY };
+#if LIVE52_SHARED_RETRY
+static uint8_t replay_reason, have_candidate;
+#endif
+static volatile uint8_t read_stage;
+static int64_t candidate;
+volatile struct {
+    uint32_t fault, state, row, stage, status, flags, rx_left, tx_left;
+    uint8_t rx[64], tx[64];
+} g_mr_failure;
+#else
 static uint8_t hello_active, dma_finished;
+#endif
 static uint16_t spi_started, last_cs, last_encoder, dump_index;
 static int32_t position_counts;
 static uint32_t step;
@@ -197,6 +212,14 @@ static void stop(enum MrFault fault)
     uint32_t key=__get_PRIMASK();
     __disable_irq();
     motor_zero();
+#if LIVE52_GUARD
+    if (!g_mr_failure.fault) {
+        g_mr_failure.status=SPI1->SR;
+        g_mr_failure.flags=DMA1->ISR;
+        g_mr_failure.rx_left=DMA1_Channel2->CNDTR;
+        g_mr_failure.tx_left=DMA1_Channel3->CNDTR;
+    }
+#endif
 #if THREE_BOARD_IP570_VENDOR_MATCH == 6
     MrMotionFfReset(&motion_ff); motion_ff_mv=0;
 #endif
@@ -220,6 +243,16 @@ static void stop(enum MrFault fault)
     SPI1->CR1 &= ~(1U<<6);
     GPIOA->BSRR=1U<<15;
     spi_active=0; prepared_session=0;
+#if LIVE52_GUARD
+    if (!g_mr_failure.fault) {
+        g_mr_failure.state=g_mr.state;
+        g_mr_failure.row=step+1U;
+        g_mr_failure.stage=read_stage;
+        memcpy((void *)g_mr_failure.rx,rx,sizeof(rx));
+        memcpy((void *)g_mr_failure.tx,tx,sizeof(tx));
+        g_mr_failure.fault=fault;
+    }
+#endif
     if (g_mr.state!=MR_FAULT) {
         g_mr.fault=fault;
         if (step<MR_MAX_STEPS && (!MR_LONG_RUN || g_mr.state==MR_WAIT_APPLY ||
@@ -323,8 +356,16 @@ static int adc_init(void)
 static int begin_spi(uint8_t type, enum MrState expected, enum MrState next)
 {
     uint32_t key;
+#if LIVE52_COMPACT
+    unsigned transfer_bytes;
+#endif
     if (spi_active || (have_cs && elapsed(last_cs)<100U)) { return 0; }
 #if THREE_BOARD_IP570_DRIVE
+#if LIVE52_GUARD
+    /* A grant fetch supplies clocks only. Skip header generation and CRC. */
+    if (type==MR_CONFIRM) { memset(tx,0,MR_FRAME_BYTES); }
+    else
+#endif
     MrFrame(tx,type,type==MR_HELLO?0:type==MR_PREVIEW?prepared_session:g_mr.session,
             type==MR_HELLO?0:type==MR_PREVIEW?pre_count:step);
 #else
@@ -349,38 +390,84 @@ static int begin_spi(uint8_t type, enum MrState expected, enum MrState next)
         MrPut32(tx+56,(uint32_t)pre_angle);
     }
 #endif
+#if LIVE52_SHARED_RETRY
+    if (type==MR_REPLAY) { MrPut64(tx+MR_DATA_OFFSET,replay_reason); }
+#endif
     if (type==MR_MEAS) {
-                MrPut32(tx+32,(uint32_t)CURRENT_RECORD.y_position);
-        MrPut32(tx+36,(uint32_t)CURRENT_RECORD.y_angle);
-        MrPut32(tx+40,CURRENT_RECORD.sample_tick);
-#if THREE_BOARD_IP570_DRIVE
-        MrPut32(tx+44,angle_age_us);
-        MrPut32(tx+48,angle_spread);
+        MrPut32(tx+MR_DATA_OFFSET,(uint32_t)CURRENT_RECORD.y_position);
+        MrPut32(tx+MR_DATA_OFFSET+4,(uint32_t)CURRENT_RECORD.y_angle);
+#if LIVE52_MG1125
+        MrPut16(tx+MR_DATA_OFFSET+8,CURRENT_RECORD.sample_tick);
+#else
+        MrPut32(tx+MR_DATA_OFFSET+8,CURRENT_RECORD.sample_tick);
+#endif
+#if THREE_BOARD_IP570_DRIVE && !LIVE52_COMPACT
+        MrPut32(tx+MR_DATA_OFFSET+12,angle_age_us);
+        MrPut32(tx+MR_DATA_OFFSET+16,angle_spread);
 #endif
     }
     if (type==MR_VIRTUAL_APPLIED || type==MR_APPLIED) {
-        MrPut64(tx+32,(uint64_t)CURRENT_RECORD.requested_u_q32);
-        MrPut32(tx+40,CURRENT_RECORD.boundary_tick);
-        MrPut32(tx+44,(uint32_t)CURRENT_RECORD.applied_pwm);
-        MrPut32(tx+48,CURRENT_RECORD.supply_mv);
+        MrPut64(tx+MR_DATA_OFFSET,(uint64_t)CURRENT_RECORD.requested_u_q32);
+#if LIVE52_MG1125
+        MrPut16(tx+MR_DATA_OFFSET+8,CURRENT_RECORD.boundary_tick);
+        MrPut32(tx+MR_DATA_OFFSET+10,(uint32_t)CURRENT_RECORD.applied_pwm);
+        MrPut32(tx+MR_DATA_OFFSET+14,CURRENT_RECORD.supply_mv);
+        MrPut16(tx+MR_DATA_OFFSET+18,CURRENT_RECORD.result_done);
+#else
+        MrPut32(tx+MR_DATA_OFFSET+8,CURRENT_RECORD.boundary_tick);
+        MrPut32(tx+MR_DATA_OFFSET+12,(uint32_t)CURRENT_RECORD.applied_pwm);
+        MrPut32(tx+MR_DATA_OFFSET+16,CURRENT_RECORD.supply_mv);
 #if THREE_BOARD_IP570_DRIVE
-        MrPut32(tx+52,CURRENT_RECORD.result_done);
+        MrPut32(tx+MR_DATA_OFFSET+20,CURRENT_RECORD.result_done);
+#if !LIVE52_COMPACT
         MrPut32(tx+56,supply_raw_mv);
 #endif
+#endif
+#endif
     }
-    MrPut32(tx+60,MrCrc(tx,60));
+#if LIVE52_GUARD
+    if (type!=MR_CONFIRM) { MrSealFor(tx,g_mr.session); }
+#else
+    MrSealFor(tx,g_mr.session);
+#endif
+#if LIVE52_COMPACT
+    transfer_bytes=MrFrameBytes(type);
+#endif
     key=__get_PRIMASK();
     __disable_irq();
     if (g_mr.state!=(uint32_t)expected) { __set_PRIMASK(key); return 0; }
+#if LIVE52_SHARED_RETRY
+    /* Check again after frame construction with interrupts masked. No
+     * frame may restart the original sample timer or move its compare. */
+    if ((type==MR_REPLAY && elapsed(CURRENT_RECORD.sample_tick)>=MR_REPLAY_BEFORE_US) ||
+        (type==MR_MEAS && resent_row==step+1U && elapsed(CURRENT_RECORD.sample_tick)>=2000U)) {
+        stop(MR_COMMAND_TIMEOUT);
+        __set_PRIMASK(key);
+        return 0;
+    }
+    if (type==MR_REPLAY) {
+        resent_row=step+1U;
+        ++resend_count;
+        replay_reason=0;
+    }
+#endif
     g_mr.state=next;
+#if LIVE52_GUARD
+    if (type==MR_CONFIRM) { read_stage=FETCH_CONFIRM; }
+#endif
     DMA1_Channel2->CCR=0;
     DMA1_Channel3->CCR=0;
     DMA1->IFCR=0xff0U;
     (void)SPI1->DR; (void)SPI1->SR;
     DMA1_Channel2->CMAR=(uint32_t)rx;
     DMA1_Channel3->CMAR=(uint32_t)tx;
+#if LIVE52_COMPACT
+    DMA1_Channel2->CNDTR=transfer_bytes;
+    DMA1_Channel3->CNDTR=transfer_bytes;
+#else
     DMA1_Channel2->CNDTR=MR_FRAME_BYTES;
     DMA1_Channel3->CNDTR=MR_FRAME_BYTES;
+#endif
     spi_done=0; dma_finished=0; spi_active=1;
     spi_started=now_us();
     SPI1->CR1 |= 1U<<6;
@@ -395,17 +482,28 @@ static void finish_spi(void)
 {
     if (!spi_active) { return; }
     if (elapsed(spi_started)>=600U) { stop(MR_SPI_ERROR); return; }
+#if LIVE52_GUARD
+    if (!dma_finished) { return; }
+    if (DMA1_Channel2->CNDTR || DMA1_Channel3->CNDTR ||
+        (DMA1->ISR&(DMA_ISR_TEIF2|DMA_ISR_TEIF3)) ||
+        (SPI1->SR&(SPI_SR_OVR|SPI_SR_MODF|SPI_SR_CRCERR|SPI_SR_RXNE))) {
+        stop(MR_SPI_ERROR); return;
+    }
+    /* Wait for TXE and !BSY under the original 600 us transfer bound. */
+    if ((SPI1->SR&(SPI_SR_BSY|SPI_SR_TXE))!=SPI_SR_TXE) { return; }
+#else
     if (!dma_finished || (SPI1->SR&(1U<<7))) { return; }
     if (DMA1_Channel3->CNDTR!=0 || (SPI1->SR&((1U<<6)|(1U<<5)))) {
         stop(MR_SPI_ERROR); return;
     }
+#endif
     SPI1->CR2=0;
     DMA1_Channel2->CCR=0;
     DMA1_Channel3->CCR=0;
     GPIOA->BSRR=1U<<15;
     last_cs=now_us(); have_cs=1;
 #if THREE_BOARD_IP570_DRIVE
-    if (tx[3]==MR_PREVIEW && MrGet32(tx+52)==1U) {
+    if (MrFrameType(tx)==MR_PREVIEW && MrGet32(tx+52)==1U) {
         if (timing.session!=prepared_session) { timing.first_preview=0U; }
         timing.session=prepared_session;
         timing.last_preview=(uint32_t)MrGet64(tx+16);
@@ -414,7 +512,11 @@ static void finish_spi(void)
             timing.first_preview=timing.last_preview;
             timing.first_preview_tick=last_cs;
         }
-    } else if (tx[3]==MR_READ) {
+#if LIVE52_GUARD
+    } else if (MrFrameType(tx)==MR_READ || (g_mr.state==MR_READ_RESULT && read_stage==FETCH_CONFIRM)) {
+#else
+    } else if (MrFrameType(tx)==MR_READ) {
+#endif
         timing.read_row=step+1U;
         timing.read_tick=last_cs;
         timing.read_valid=0;
@@ -463,8 +565,12 @@ int MrInit(void)
 #if IP570_LOCAL_EXPERIMENT
     GPIOB->CRL=(GPIOB->CRL&~0xfffff000U)|0x44444000U; /* SPI pins idle, PB6/7 encoder. */
 #else
-    GPIOB->CRL=(GPIOB->CRL&~0xfffff000U)|0x44b4b000U;
-    /* PB3 AF clock, PB4 input, PB5 AF MOSI, PB6/7 encoder. */
+    /* Only PB3 SCK and PB5 MOSI change AF push-pull speed. PA15 CS stays at 2 MHz. */
+#if LIVE52_MG_GPIO10
+    GPIOB->CRL=(GPIOB->CRL&~0xfffff000U)|0x44949000U; /* 10 MHz */
+#else
+    GPIOB->CRL=(GPIOB->CRL&~0xfffff000U)|0x44b4b000U; /* 50 MHz */
+#endif
 #endif
     TIM4->CR1=0; TIM4->DIER=0; TIM4->PSC=0; TIM4->ARR=65535;
     TIM4->CCMR1=0x3131; TIM4->SMCR=3; TIM4->CCER=0;
@@ -777,14 +883,26 @@ void DMA1_Channel1_IRQHandler(void)
 void DMA1_Channel2_IRQHandler(void)
 {
     uint32_t flags=DMA1->ISR&0xf0U;
+#if LIVE52_GUARD
+    /* Freeze DMA error flags before the write-one-to-clear operation. */
+    if (flags&0x80U) { stop(MR_SPI_ERROR); }
+    DMA1->IFCR=0xf0;
+    if (flags&0x80U) { return; }
+#else
     DMA1->IFCR=0xf0;
     if (flags&0x80U) { stop(MR_SPI_ERROR); return; }
+#endif
     if (flags&0x20U) { dma_finished=1; }
 }
 void DMA1_Channel3_IRQHandler(void)
 {
+#if LIVE52_GUARD
+    stop(MR_SPI_ERROR);
+    DMA1->IFCR=0xf00U;
+#else
     DMA1->IFCR=0xf00U;
     stop(MR_SPI_ERROR); /* Only transfer-error interrupt enabled on TX. */
+#endif
 }
 void EXTI15_10_IRQHandler(void)
 {
@@ -1061,6 +1179,11 @@ static void dump_poll(void)
             (g_mr.state==MR_FAULT || g_mr.state==MR_DONE)) {
             adc_dump=3U; adc_line_pos=adc_line_len=0;
         }
+#if LIVE52_GUARD
+        if (!adc_dump && !dump_active && value=='F' && g_mr.state==MR_FAULT) {
+            dump_active=2; dump_index=0;
+        }
+#endif
         if (!adc_dump && value=='D' && (g_mr.state==MR_FAULT || g_mr.state==MR_DONE)) {
             dump_active=1; dump_index=0;
         }
@@ -1083,6 +1206,18 @@ static void dump_poll(void)
     }
 #endif
     if (!dump_active || !(USART1->SR&(1U<<7))) { return; }
+#if LIVE52_GUARD
+    if (dump_active==2U) {
+        if (dump_index<sizeof(g_mr_failure)*2U) {
+            value=((volatile uint8_t *)&g_mr_failure)[dump_index/2U];
+            USART1->DR=hex[(dump_index&1U)?value&15U:value>>4];
+            ++dump_index;
+        } else {
+            USART1->DR='\n'; dump_active=0;
+        }
+        return;
+    }
+#endif
     if (dump_index<sizeof(g_mr)*2U) {
         value=((volatile uint8_t *)&g_mr)[dump_index/2U];
         USART1->DR=hex[(dump_index&1U)?value&15U:value>>4];
@@ -1292,6 +1427,68 @@ static int first_sample_still(int32_t pos, int32_t angle)
 #elif IP570_B_OPENLOOP
 #include "experiment_b_openloop.inc"
 #else
+#if LIVE52_SHARED_RETRY
+static int request_replay(uint8_t reason)
+{
+    if (resent_row==step+1U || elapsed(CURRENT_RECORD.sample_tick)>=MR_REPLAY_BEFORE_US) {
+        return -1;
+    }
+    replay_reason=reason;
+    read_stage=SEND_REPLAY;
+    return 0;
+}
+
+/* 1: matched grant; 0: wait for another slot; -1: reject.
+ * A corrupt RESULT must still drain the original one-way slot so G and
+ * M agree on whether the same duplex transfer also had a corrupt READ. */
+static int accept_command(void)
+{
+    uint8_t expected=(read_stage==FETCH_CONFIRM)?MR_CONFIRM:MR_RESULT;
+    int64_t value;
+#if LIVE52_BENCH
+    if (resent_row!=step+1U &&
+        ((expected==MR_RESULT && MR_INJECT_ROW(step,384U)) ||
+         (expected==MR_CONFIRM && MR_INJECT_ROW(step,0U))) &&
+        MrValid(rx,expected,g_mr.session,step)) {
+        rx[MrFrameBytes(expected)-1U]^=1U;
+    }
+#endif
+    if (expected==MR_CONFIRM && rx[MR_SHORT_TYPE]==MR_RESEND_READ) {
+        if (!MrValid(rx,MR_RESEND_READ,g_mr.session,step) || MrGet64(rx+MR_DATA_OFFSET)!=0) {
+            return -1;
+        }
+        return request_replay(MR_READ);
+    }
+    if (!MrValid(rx,expected,g_mr.session,step)) {
+        /* Only the CRC may fail. Never use the damaged payload. */
+        if (resent_row==step+1U || replay_reason || step>=MR_MAX_STEPS ||
+#if LIVE52_MG1125
+            rx[2]!=expected ||
+#else
+            rx[2]!=MR_MODE_BYTE || rx[3]!=expected || MrGet64(rx+4)!=g_mr.session ||
+#endif
+            ((unsigned)rx[0]|(unsigned)rx[1]<<8)!=step ||
+            elapsed(CURRENT_RECORD.sample_tick)>=MR_REPLAY_BEFORE_US) { return -1; }
+        if (expected==MR_CONFIRM) { return request_replay(MR_CONFIRM); }
+        replay_reason=MR_RESULT;
+    } else {
+        value=(int64_t)MrGet64(rx+MR_DATA_OFFSET);
+        if (value< -MR_U_LIMIT_Q32 || value>MR_U_LIMIT_Q32) {
+            stop(MR_RANGE_ERROR); return 0;
+        }
+        /* All CRC-valid copies, including an earlier grant, must agree. */
+        if (have_candidate && value!=candidate) { return -1; }
+        if (expected==MR_CONFIRM && !replay_reason) { return have_candidate?1:-1; }
+        candidate=value;
+        have_candidate=1;
+        if (expected==MR_CONFIRM) { return request_replay(MR_RESULT); }
+    }
+    result_ready.tracking=0;
+    read_stage=WAIT_CONFIRM;
+    return 0;
+}
+#endif
+
 void MrPoll(void)
 {
     uint32_t key, sum, i;
@@ -1490,19 +1687,46 @@ void MrPoll(void)
         (void)begin_spi(MR_MEAS,MR_SEND_Y,MR_WAIT_RESULT);
     } else if (g_mr.state==MR_WAIT_RESULT) {
         if (spi_done) {
+#if LIVE52_SHARED_RETRY
+            spi_done=0;
+            if (MrFrameType(tx)!=MR_REPLAY) {
+                CURRENT_RECORD.y_sent=last_cs;
+                replay_reason=have_candidate=0;
+            }
+#else
             spi_done=0; CURRENT_RECORD.y_sent=last_cs;
+#endif
             result_ready.tracking=0;
         }
         if (!spi_active && elapsed(last_cs)>=100U &&
             MrReadyHigh(&result_ready,now_us(),g_mr.ready_edges,GPIOA->IDR&(1U<<14))) {
+#if LIVE52_GUARD
+            read_stage=READ_INITIAL;
+#endif
             (void)begin_spi(MR_READ,MR_WAIT_RESULT,MR_READ_RESULT);
         }
+#if LIVE52_GUARD
+#if LIVE52_SHARED_RETRY
+    } else if (g_mr.state==MR_READ_RESULT && read_stage==SEND_REPLAY) {
+        if (elapsed(last_cs)>=100U) {
+            (void)begin_spi(MR_REPLAY,MR_READ_RESULT,MR_WAIT_RESULT);
+        }
+#endif
+    } else if (g_mr.state==MR_READ_RESULT && read_stage==WAIT_CONFIRM) {
+        if (MrReadyHigh(&result_ready,now_us(),g_mr.ready_edges,GPIOA->IDR&(1U<<14)) &&
+            elapsed(last_cs)>=100U) {
+            (void)begin_spi(MR_CONFIRM,MR_READ_RESULT,MR_READ_RESULT);
+        }
+#endif
     } else if (g_mr.state==MR_READ_RESULT && spi_done) {
         spi_done=0;
 #if LIVE52_RETRY
         /* Respond only to a valid, early request for this exact sample.
          * No ADC restart, step advance, state update or timer reprogramming. */
-        if (rx[3]==MR_RESEND_MEAS && step && resent_row!=step+1U &&
+        if (rx[MR_SHORT_TYPE]==MR_RESEND_MEAS && step && resent_row!=step+1U &&
+#if LIVE52_GUARD
+            read_stage==READ_INITIAL &&
+#endif
             elapsed(CURRENT_RECORD.sample_tick)<2000U &&
             MrValid(rx,MR_RESEND_MEAS,g_mr.session,step)) {
             resent_row=step+1U;
@@ -1511,10 +1735,24 @@ void MrPoll(void)
             return;
         }
 #endif
+#if LIVE52_SHARED_RETRY
+        {
+            int accepted=accept_command();
+            if (!accepted) { return; }
+            if (accepted<0) { ++g_mr.frame_errors; stop(MR_FRAME_ERROR); return; }
+        }
+        read_stage=READ_INITIAL;
+        u=candidate;
+#else
+#if LIVE52_GUARD
+        if (!MrValid(rx,read_stage==FETCH_CONFIRM?MR_CONFIRM:MR_RESULT,g_mr.session,step) ||
+            (read_stage==FETCH_CONFIRM && (int64_t)MrGet64(rx+MR_DATA_OFFSET)!=candidate)) {
+#else
         if (!MrValid(rx,MR_RESULT,g_mr.session,step)) {
+#endif
             ++g_mr.frame_errors; stop(MR_FRAME_ERROR);
         } else {
-            u=(int64_t)MrGet64(rx+32);
+            u=(int64_t)MrGet64(rx+MR_DATA_OFFSET);
             if (u< -MR_U_LIMIT_Q32 || u>MR_U_LIMIT_Q32) { stop(MR_RANGE_ERROR); }
 #if MR_INPUT_PUBLIC && !MR_LONG_RUN
             else if (u!=mr_public_expected[step]) { stop(MR_SEQUENCE_ERROR); }
@@ -1522,6 +1760,16 @@ void MrPoll(void)
             else if (u!=0) { stop(MR_SEQUENCE_ERROR); }
 #endif
             else {
+#if LIVE52_GUARD
+                if (read_stage==READ_INITIAL) {
+                    candidate=u;
+                    result_ready.tracking=0;
+                    read_stage=WAIT_CONFIRM;
+                    return; /* Keep the 9 ms watchdog armed until grant validation. */
+                }
+                read_stage=READ_INITIAL;
+#endif
+#endif
                 CURRENT_RECORD.requested_u_q32=u;
                 CURRENT_RECORD.result_done=last_cs;
 #if THREE_BOARD_IP570_VENDOR_MATCH == 6
@@ -1561,8 +1809,10 @@ void MrPoll(void)
 #endif
                 }
                 __set_PRIMASK(key);
+#if !LIVE52_SHARED_RETRY
             }
         }
+#endif
     } else if (g_mr.state==MR_WAIT_BOUNDARY && boundary_done) {
         publish(MR_WAIT_BOUNDARY,MR_SEND_ACK);
     } else if (g_mr.state==MR_SEND_ACK) {

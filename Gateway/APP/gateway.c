@@ -55,7 +55,7 @@ static struct {
 #if !SC_DRIVE_NO_CORRECTION
     uint8_t drive_share[CLIENT_DRIVE_CORRECTION_BYTES];
     unsigned drive_share_pending;
-    FieldElement drive_masks[SC_STATE];
+    FieldElement drive_masks[SC_DRIVE_WORDS];
     uint64_t mask_epoch, mask_step;
 #endif
 #if GW_ENABLE_MOTOR_SPI
@@ -324,6 +324,9 @@ int Gateway_LinkComplete(enum GatewayPort port, uint32_t token, const uint8_t *d
 
 int Gateway_LoadSession(const GatewaySessionConfig *config, const GatewayLinkDriver *driver, uint32_t now)
 {
+#if LIVE52_COMPACT
+    if (!config || config->first_step!=WIRE_FIRST_STEP || config->steps!=WIRE_STEP_COUNT) { return -1; }
+#endif
     if (!hardware_ready || Records_ExportBusy() || driver == NULL || driver->poll == NULL || driver->stop == NULL ||
         (business.state != GW_FLOW_OFF && business.state != GW_FLOW_DONE && business.state != GW_FLOW_STOPPED) ||
         (g_gateway_records.status != GW_READY && g_gateway_records.status != GW_PASS)) { return -1; }
@@ -455,7 +458,11 @@ int Gateway_PrepareDriveMasks(uint64_t step, uint64_t epoch, uint32_t now)
 }
 #endif
 
+#if LIVE52_RECEIPT
+int Gateway_ConfirmVoltage(uint64_t step, uint64_t epoch, int32_t applied_q16, uint32_t now)
+#else
 int Gateway_ConfirmDriveApplied(uint64_t step, uint64_t epoch, int32_t delta_q16, int32_t r_delta_q16, uint32_t now)
+#endif
 {
 #if SC_DRIVE_NO_CORRECTION
     /* No state remasking or correction exchange in the M-net-drive profile. */
@@ -473,10 +480,14 @@ int Gateway_ConfirmDriveApplied(uint64_t step, uint64_t epoch, int32_t delta_q16
                                     business.round.step,epoch)!=0) { return business_fail(GW_BUS_LINK, now); }
         {
             FieldElement *shares=business.drive_masks;
-            int32_t correction[4];
             unsigned i;
             int status=-1;
+#if LIVE52_RECEIPT
+            int32_t correction[SC_DRIVE_WORDS] = {applied_q16};
+#else
+            int32_t correction[4];
             client_drive_state_correction(delta_q16,r_delta_q16,correction);
+#endif
             if (business.mask_epoch != 0U) {
                 if (business.mask_epoch != epoch || business.mask_step != business.round.step) {
                     return business_fail(GW_BUS_SEQUENCE, now);
@@ -488,12 +499,12 @@ int Gateway_ConfirmDriveApplied(uint64_t step, uint64_t epoch, int32_t delta_q16
             }
             if (status==0) {
                 status=-1;
-                for (i=0U;i<SC_STATE;++i) {
+                for (i=0U;i<SC_DRIVE_WORDS;++i) {
                     FieldElement value;
                     if (field_from_i64(&value,correction[i])!=FIELD_OK ||
                         field_sub(&shares[i],&value,&shares[i])!=FIELD_OK) { break; }
                 }
-                if (i==SC_STATE) {
+                if (i==SC_DRIVE_WORDS) {
                     status=client_drive_share_encode(business.drive_share,business.round.step,epoch,shares);
                 }
             }

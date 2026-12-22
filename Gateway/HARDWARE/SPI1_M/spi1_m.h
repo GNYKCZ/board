@@ -8,6 +8,9 @@ typedef struct {
 extern volatile GmDiagnostics g_gm;
 int GmInit(void);
 void GmStop(void);
+#if LIVE52_GUARD
+void GmFreeze(unsigned reason, unsigned phase, unsigned row);
+#endif
 int GmTake(uint8_t frame[64]);
 int GmReply(const uint8_t frame[64], int result_ready);
 void GmCSIRQ(void);

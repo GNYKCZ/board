@@ -7,12 +7,19 @@
 #define GW_BOOT_ACK 0x71U
 #define GW_TERMINAL 0x72U
 #define GW_TERMINAL_ACK 0x73U
-#define GW_P2_BOOT_BYTES 51U
+#define GW_P2_BOOT_BYTES WIRE_P2_COMPACT_RESULT_BYTES
 /* Startup v2: every SPI clocked request is self-describing, including polls.
  * Responses echo the request sequence; SPI returns the previous response. */
 #define BOOT_BYTES (WIRE_HEADER_BYTES + 2U*FIELD_BYTES + 2U)
+#if LIVE52_COMPACT
+#define INIT_PART_BYTES FIELD_BYTES
+#else
 #define INIT_PART_BYTES (2U*FIELD_BYTES)
+#endif
 #define INIT_STATE_BYTES (2U*INIT_PART_BYTES)
+#if LIVE52_COMPACT && (BOOT_BYTES > WIRE_P2_TRANSFER_MAX_BYTES || 9U + INIT_PART_BYTES + 2U > BOOT_BYTES || INIT_STATE_BYTES != SC_STATE * FIELD_BYTES)
+#error Initial state does not fit the compact startup frames
+#endif
 #define BOOT_REQUEST 0xb0U
 #define BOOT_RESPONSE 0xb1U
 #define INIT_P1 0xb2U

@@ -55,7 +55,7 @@ class Image:
         return cpu.reg_read(UC_ARM_REG_R0)
 
 
-def run(path, board):
+def run(path, board, receipt=False):
     image = Image(path)
     cpu = image.cpu
     results = {}
@@ -77,6 +77,9 @@ def run(path, board):
         cpu.mem_write(A, data)
         assert image.call('MrCrc', A, len(data)) == zlib.crc32(data)
         save('MrCrc(60)', A, 60)
+        for n in (20, 24, 36):
+            assert image.call('MrCrc', A, n) == zlib.crc32(data[:n])
+            save(f'MrCrc({n})', A, n)
     elif board == 'P1':
         cpu.mem_write(B, rng.randbytes(44))
         assert image.call('wire_chacha_block', A, B, B+32, 1) == 0
@@ -89,16 +92,20 @@ def run(path, board):
         save('p255_decode', A, 32)
         image.call('p255_encode', C, A)
         save('p255_encode', C, 32)
-        # Live52, 4x5 matrix, 3 state and 2 input words. Use the actual
-        # prefix API, then open, bind and finish with deterministic shares.
+        # Give both layouts identical operands for their first three rows.
+        # The last three prefix values follow the variable-length matrix.
+        rows = 3 if receipt else 4
+        matrix_bytes = rows * 5 * 32
         cpu.mem_write(A, bytes(1536))
         cpu.mem_write(B, fields(23))
         cpu.mem_write(C, fields(25))
         cpu.mem_write(D, fields(29))
+        if receipt:
+            cpu.mem_write(D+matrix_bytes, bytes(cpu.mem_read(D+640, 96)))
         assert image.call('sc_prefix_cached', A, 0, B, B+640, C, C+640, D+1024, 0) == 0
         save('sc_prefix_cached(NULL)', A, 1200)
         # Repeat with the current-step matrix prefix cache used in steady state.
-        cpu.mem_write(D+1100, bytes(cpu.mem_read(A+8, 640)))
+        cpu.mem_write(D+1100, bytes(cpu.mem_read(A+8, matrix_bytes)))
         cpu.mem_write(A, bytes(1536))
         assert image.call('sc_prefix_cached', A, 0, B, B+640, C, C+640, D+1024, D+1100) == 0
         save('sc_prefix_cached(hit)', A, 1200)
@@ -107,7 +114,11 @@ def run(path, board):
         assert image.call('sc_bind', A, D+736) == 0
         assert image.call('sc_suffix', A, D+864, B) == 0
         assert image.call('sc_finish', A, D, C) == 0
-        save('sc_finish', C, 128)
+        save('sc_finish', C, rows*32)
+        if receipt:
+            cpu.mem_write(A, bytes(512))
+            assert image.call('sc_trunc_prepare', A, 0, C, B, D) == 0
+            save('sc_trunc_prepare', A, 160)
     return results
 
 
@@ -115,20 +126,39 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--links', type=int, choices=range(16),
                         help='compare a non-retry RT build instead of the default RT07Retry')
+    parser.add_argument('--receipt', action='store_true', help='compare RT07 receipt with local RT07 retry')
+    parser.add_argument('--compact', action='store_true', help='compare compact against two-state RT07')
     args = parser.parse_args()
+    args.receipt |= args.compact
+    if args.receipt and args.links is not None:
+        parser.error('--receipt uses RT07')
     projects = json.loads((ROOT / 'firmware/live52-rt07-retry/build.json').read_bytes())['boards']
     reference = '70f9a909a439d8b5e342695bfc4f7f28020bb460'
     for board in ('M', 'P1'):
         target = projects[board]['target'] if args.links is None else f'Live52RT{args.links:02d}'
+        if args.compact:
+            target += 'Receipt'
+        if args.receipt:
+            axf = (ROOT / projects[board]['project']).parent / 'Build' / target / f'{board}.axf'
+            if not axf.exists():
+                parser.error('Build the baseline first with python tools/build_live52.py')
+            target += 'Compact' if args.compact else 'Receipt'
+        else:
+            try:
+                axf = subprocess.check_output(
+                    ['git', 'show', f'{reference}:firmware/live52-s2/{board}.axf'], cwd=ROOT)
+            except (FileNotFoundError, subprocess.CalledProcessError):
+                parser.error('S2 comparison needs a Git checkout containing commit 70f9a90')
         folder = (ROOT / projects[board]['project']).parent / 'Build' / target
-        try:
-            axf = subprocess.check_output(
-                ['git', 'show', f'{reference}:firmware/live52-s2/{board}.axf'], cwd=ROOT)
-        except (FileNotFoundError, subprocess.CalledProcessError):
-            parser.error('S2 comparison needs a Git checkout containing commit 70f9a90')
-        old = run(axf, board)
-        new = run(folder / f'{board}.axf', board)
+        old = run(axf, board, args.compact)
+        new = run(folder / f'{board}.axf', board, args.receipt)
         for name, (before, output) in old.items():
             after, actual = new[name]
-            assert actual == output, name
+            # Scratch structures have different layouts. Compare finished rows.
+            if args.compact:
+                assert actual == output, name
+            elif args.receipt and name == 'sc_finish':
+                assert actual == output[:96], name
+            elif not args.receipt or not name.startswith('sc_'):
+                assert actual == output, name
             print(f'{name:24s} {before:7d} -> {after:7d}  {(after/before-1):+.1%}')
