@@ -67,11 +67,11 @@ int DealerTest_Poll(uint32_t now)
     if (status == 0) { return 0; }
     if (random_input.remaining != 0U || client_dealer_take(&job, &correction) != 0) { return fail(4U); }
     for (j = 0U; j < 13U; ++j) {
-        uint8_t raw[16];
+        uint8_t raw[FIELD_BYTES];
         const FieldElement *value = j < 5U ? &correction.w[j] :
                                   &correction.masks[(j - 5U) / 2U][(j - 5U) & 1U];
         if (field_to_bytes_be(raw, value) != FIELD_OK ||
-            memcmp(raw, test->expected + j * 16U, sizeof(raw)) != 0) { return fail(5U); }
+            memcmp(raw, test->expected + j * 16U, 16U) != 0) { return fail(5U); }
     }
     if (now - group_started > g_dealer_test.max_group_ms) { g_dealer_test.max_group_ms = now - group_started; }
     if (polls > g_dealer_test.max_polls) { g_dealer_test.max_polls = polls; }

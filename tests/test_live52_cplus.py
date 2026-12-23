@@ -47,8 +47,14 @@ def load(bench):
                 assert archive.read(target+'-'+path.name) == path.read_bytes()
             elif path.stem != 'M':
                 mapping = path.with_suffix('.map').read_text(errors='replace')
+                is_gcc = manifest.get('toolchain') == 'arm-none-eabi-gcc'
+                if is_gcc:
+                    assert re.search(r'\.text\.m3\b.*p25519_m3_gcc\.o', mapping, re.S), 'p25519_m3_gcc.o'
                 for symbol in ('p255_acc_add', 'p255_acc_finish', 'p255_add', 'p255_sub'):
-                    assert re.search(rf'^\s*{symbol}\s+.*Thumb Code.*p25519_m3\.o', mapping, re.M), symbol
+                    if is_gcc:
+                        assert re.search(rf'\b{symbol}\b', mapping), symbol
+                    else:
+                        assert re.search(rf'^\s*{symbol}\s+.*Thumb Code.*p25519_m3\.o', mapping, re.M), symbol
                 images[path.stem] = Image(path)
     return images['G'], [images['P1'], images['P2']]
 
