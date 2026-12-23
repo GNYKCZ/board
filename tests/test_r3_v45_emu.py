@@ -69,11 +69,12 @@ GW_OFF = {
     "last_a_q32": 2280,
     "last_d_q16": 2288,
     "step": 2300,
-    "phase": 2304,
-    "last_error": 2307,
-    "delivered_commands": 2308,
-    "tx_bytes": 2312,
-    "rx_bytes": 2316,
+    "precomputed_step": 2304,
+    "phase": 2306,
+    "last_error": 2309,
+    "delivered_commands": 2312,
+    "tx_bytes": 2316,
+    "rx_bytes": 2320,
 }
 
 
