@@ -52,6 +52,7 @@ int Gateway_PrepareDriveMasks(uint64_t step, uint64_t epoch, uint32_t now);
 extern R3GatewayState g_r3_gateway;
 extern uint16_t g_r3_fault_step;
 extern int8_t g_r3_last_error;
+extern uint32_t g_r3_diag_code;
 #if LIVE52_BENCH
 extern uint8_t g_r3_tamper_mode;
 extern uint16_t g_r3_tamper_step;

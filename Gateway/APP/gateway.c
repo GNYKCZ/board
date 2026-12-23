@@ -21,6 +21,7 @@ R3GatewayState g_r3_gateway;
 volatile GatewayCommand g_gateway_command;
 uint16_t g_r3_fault_step;
 int8_t g_r3_last_error;
+uint32_t g_r3_diag_code;
 #if LIVE52_BENCH
 uint8_t g_r3_tamper_mode;
 uint16_t g_r3_tamper_step = 50U;
@@ -90,6 +91,10 @@ static void r3_gw_broadcast_abort(int8_t err, uint32_t now)
         g_r3_last_error = err;
         g_r3_fault_step = g_r3_gateway.step;
     }
+    g_r3_diag_code = ((uint32_t)g_r3_gateway.phase << 24) |
+                     ((uint32_t)((unsigned)(-err) & 0xFFU) << 16) |
+                     ((uint32_t)((unsigned)g_spi2_p2.error & 0xFFU) << 8) |
+                     ((uint32_t)((unsigned)g_gateway_uart_error & 0xFFU));
     r3_gw_abort(&g_r3_gateway, err);
     if (r3_gw_build_control_msg(&g_r3_gateway, R3_MSG_ABORT, r3_p1_tx, sizeof(r3_p1_tx), &len) == R3_OK) {
         memcpy(r3_p2_tx, r3_p1_tx, len);
@@ -440,6 +445,7 @@ static int r3_gw_drive_step(uint32_t now)
         if (r3_p2_busy == 0U) {
             uint32_t budget = (r3_substep == 0U) ? 15000U : 1000U;
             if (r3_substep == 4U && !r3_p1_rx_armed && !r3_p1_rx_done) {
+                (void)GatewayUart2_Init();
                 r3_gw_arm_p1_rx(R3_MAX_FRAME_BYTES, now);
             }
             rc = r3_gw_s0_build_gamma_u2_frag(&g_r3_gateway, r3_substep, r3_p2_tx, sizeof(r3_p2_tx), &len2);
@@ -603,7 +609,7 @@ static int r3_gw_drive_step(uint32_t now)
             r3_gw_arm_p1_rx(expect_r5, now);
             if (!r3_p1_rx_armed ||
                 GatewayUart2_Send(r3_p1_tx, (uint16_t)len1) != 0 ||
-                SPI2P2_Start(r3_p2_tx, r3_p2_rx, (uint16_t)len1, now, 15U) != 0) {
+                SPI2P2_Start(r3_p2_tx, r3_p2_rx, (uint16_t)len1, now, 8U) != 0) {
                 r3_gw_broadcast_abort(R3_ERR_ORDER, now);
                 return 1;
             }
@@ -618,13 +624,13 @@ static int r3_gw_drive_step(uint32_t now)
                              : R3_MAX_FRAME_BYTES);
         if (r3_p2_busy == 0U && !r3_p2_done) {
             memset(r3_p2_tx, 0, expect_r5);
-            if (SPI2P2_Start(r3_p2_tx, r3_p2_rx, expect_r5, now, 15U) != 0) {
+            if (SPI2P2_Start(r3_p2_tx, r3_p2_rx, expect_r5, now, 8U) != 0) {
                 r3_gw_broadcast_abort(R3_ERR_ORDER, now);
                 return 1;
             }
             r3_p2_busy = 2U;
         }
-        p1s = r3_gw_poll_p1_rx(now, 15U);
+        p1s = r3_gw_poll_p1_rx(now, 8U);
         if (p1s < 0) {
             r3_gw_broadcast_abort(p1s == -2 ? R3_ERR_MISSING_PEER : R3_ERR_CRC, now);
             return 1;

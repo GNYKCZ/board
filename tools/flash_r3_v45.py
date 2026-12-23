@@ -230,11 +230,22 @@ class Stm32Isp:
 
 def hex_paths(mode: str):
     target = TARGETS[mode]
-    out = ROOT / "Build" / target
-    paths = {r: out / f"{r}.hex" for r in ("G", "P1", "P2", "M")}
-    for r, p in paths.items():
-        if not p.is_file():
-            raise FileNotFoundError(f"Missing built firmware: {p}")
+    manifest = ROOT / "Build" / target / "manifest.json"
+    if not manifest.is_file():
+        raise FileNotFoundError(f"Missing manifest: {manifest}")
+    info = json.loads(manifest.read_text(encoding="utf-8"))
+    paths = {}
+    for rel, expected_sha in info["sha256"].items():
+        if rel.endswith(".hex"):
+            hp = ROOT / rel
+            if not hp.is_file():
+                raise FileNotFoundError(f"Missing HEX: {hp}")
+            actual = sha256_bytes(hp.read_bytes())
+            if actual != expected_sha:
+                raise RuntimeError(f"SHA256 mismatch for {rel}: {actual} != {expected_sha}")
+            paths[hp.stem] = hp
+    if set(paths) != {"G", "P1", "P2", "M"}:
+        raise RuntimeError(f"Incomplete HEX set in manifest: {sorted(paths)}")
     return target, paths
 
 
@@ -263,13 +274,14 @@ def ask(s, cmd: str, marker: str, wait: float = 1.0) -> str:
 
 def do_reset():
     check_ports()
-    # Reset P2 -> P1 -> M into user Flash first, then G via ST-Link
-    for role in ("P2", "P1", "M"):
+    # Reset G first so SPI2 PB12 CS is firmly HIGH, then M, P1, P2 into user Flash
+    swd_run("-Rst")
+    print("Reset G via ST-Link", flush=True)
+    time.sleep(0.3)
+    for role in ("M", "P1", "P2"):
         with Stm32Isp(role) as isp:
             isp.reset(False)
         print(f"Reset {role} ({UART_BOARDS[role][0]}) into user Flash", flush=True)
-    swd_run("-Rst")
-    print("Reset G via ST-Link", flush=True)
 
 
 def do_flash(mode: str):

@@ -84,6 +84,15 @@ int SPI2P2_Init(void)
     EXTI->FTSR |= GW_P2_READY_EXTI;
     EXTI->RTSR |= GW_P2_READY_EXTI; /* Wake main promptly when the peer becomes ready. */
     SPI2P2_Stop();
+#if defined(LIVE52_R3_V45) && LIVE52_R3_V45
+    /* Prime SPI2 master clock/shift logic with NSS HIGH so first transfer has no 1-bit glitch. */
+    SPI2->CR1 |= SPI_CR1_SPE;
+    SPI2->DR = 0U;
+    while (!(SPI2->SR & SPI_SR_TXE) || (SPI2->SR & SPI_SR_BSY)) { }
+    (void)SPI2->DR;
+    (void)SPI2->SR;
+    SPI2->CR1 &= ~(uint32_t)SPI_CR1_SPE;
+#endif
     for (i = 0U; i < sizeof(irqs) / sizeof(irqs[0]); ++i) {
         NVIC_ClearPendingIRQ(irqs[i]); NVIC_SetPriority(irqs[i], 2U); NVIC_EnableIRQ(irqs[i]);
     }
@@ -133,6 +142,15 @@ static void poll_locked(uint32_t now)
     if (state == SPI2_WAIT_READY) {
         if (!(GPIOA->IDR & GW_P2_READY_PIN)) { g_spi2_p2.synchronized = 1U; }
         else if (g_spi2_p2.synchronized) {
+#if defined(LIVE52_R3_V45) && LIVE52_R3_V45
+            /* Drive SCK cleanly LOW (CPOL=0) via SPE=1 BEFORE asserting NSS LOW,
+             * then wait 5 us setup before enabling DMA/CR2 so no spurious clock edge can occur. */
+            SPI2->CR1 |= SPI_CR1_SPE;
+            g_spi2_p2.state = SPI2_SELECTED;
+            g_spi2_p2.needs_poll = 1U;
+            GPIOB->BRR = GPIO_Pin_12;
+            g_spi2_p2.selected_us = Timebase_Microseconds();
+#else
             DMA1_Channel4->CCR |= DMA_CCR1_EN;
             DMA1_Channel5->CCR |= DMA_CCR1_EN;
             SPI2->CR2 = SPI_CR2_RXDMAEN | SPI_CR2_TXDMAEN | SPI_CR2_ERRIE;
@@ -140,14 +158,25 @@ static void poll_locked(uint32_t now)
             g_spi2_p2.needs_poll = 1U;
             GPIOB->BRR = GPIO_Pin_12;
             g_spi2_p2.selected_us = Timebase_Microseconds();
+#endif
         }
     } else if (state == SPI2_SELECTED) {
         if (!(GPIOA->IDR & GW_P2_READY_PIN)) { g_spi2_p2.ready_fell = 1U; }
+#if defined(LIVE52_R3_V45) && LIVE52_R3_V45
+        if ((uint16_t)(Timebase_Microseconds() - g_spi2_p2.selected_us) >= 5U) {
+            g_spi2_p2.state = SPI2_ACTIVE;
+            g_spi2_p2.needs_poll = 0U;
+            DMA1_Channel4->CCR |= DMA_CCR1_EN;
+            DMA1_Channel5->CCR |= DMA_CCR1_EN;
+            SPI2->CR2 = SPI_CR2_RXDMAEN | SPI_CR2_TXDMAEN | SPI_CR2_ERRIE;
+        }
+#else
         if ((uint16_t)(Timebase_Microseconds() - g_spi2_p2.selected_us) >= GW_SPI2_CS_SETUP_US) {
             g_spi2_p2.state = SPI2_ACTIVE;
             g_spi2_p2.needs_poll = 0U;
             SPI2->CR1 |= SPI_CR1_SPE;
         }
+#endif
     } else {
         if (!(GPIOA->IDR & GW_P2_READY_PIN)) { g_spi2_p2.ready_fell = 1U; }
         if (SPI2->SR & (SPI_SR_OVR | SPI_SR_MODF | SPI_SR_CRCERR)) { fault(SPI2_BUS_ERROR); return; }

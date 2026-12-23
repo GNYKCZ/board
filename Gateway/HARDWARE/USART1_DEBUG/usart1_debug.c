@@ -590,6 +590,7 @@ void USART1Debug_Poll(void)
             text(" tx="); number(g_r3_gateway.tx_bytes);
             text(" rx="); number(g_r3_gateway.rx_bytes);
             text(" fault_step="); number(g_r3_fault_step);
+            text(" diag="); number(g_r3_diag_code);
 #if LIVE52_BENCH
             text(" tamper="); number(g_r3_tamper_mode);
             text(" tamper_step="); number(g_r3_tamper_step);

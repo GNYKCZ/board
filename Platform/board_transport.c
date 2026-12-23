@@ -97,6 +97,16 @@ static void irq_enable(IRQn_Type irq, uint32_t priority)
 void Transport_Init(void)
 {
     Transport_Stop();
+#if BOARD_ROLE_P1 && defined(LIVE52_R3_V45) && LIVE52_R3_V45
+    /* Prime SPI1 master clock/shift logic with PA15 CS HIGH so first frame has no 1-bit shift. */
+    GPIOA->BSRR = GPIO_Pin_15;
+    SPI1->CR1 |= SPI_CR1_SPE;
+    SPI1->DR = 0U;
+    while (!(SPI1->SR & SPI_SR_TXE) || (SPI1->SR & SPI_SR_BSY)) { }
+    (void)SPI1->DR;
+    (void)SPI1->SR;
+    SPI1->CR1 &= ~(uint32_t)SPI_CR1_SPE;
+#endif
     memset((void *)g_transport, 0, sizeof(g_transport));
     spi_selected = spi_ended = 0U;
     irq_enable(DMA1_Channel2_IRQn, 3U);
@@ -149,10 +159,16 @@ int Transport_SPI_Arm(uint16_t length, uint32_t timeout_ms)
     (void)SPI1->DR; (void)SPI1->SR;
     dma_arm(DMA1_Channel2, 2U, g_spi_rx, length);
     dma_arm(DMA1_Channel3, 3U, g_spi_tx, length);
+#if BOARD_ROLE_P1 && defined(LIVE52_R3_V45) && LIVE52_R3_V45
+    /* Drive SCK cleanly LOW (CPOL=0) via SPE=1 while PA15 CS is HIGH; enable CR2 only after CS falls. */
+    SPI1->CR2 = 0U;
+    SPI1->CR1 |= SPI_CR1_SPE;
+#else
     SPI1->CR2 = SPI_CR2_RXDMAEN | SPI_CR2_TXDMAEN | SPI_CR2_ERRIE;
 #if !BOARD_ROLE_P1
     SPI1->CR1 |= SPI_CR1_SPE;
     GPIOB->BSRR = GPIO_Pin_0;
+#endif
 #endif
     return 0;
 }
@@ -417,9 +433,17 @@ static void poll_transport(void)
     if (g_transport[TRANSPORT_SPI].state == TRANSPORT_ARMED) {
 #if BOARD_ROLE_P1
         if (GPIOB->IDR & GPIO_Pin_0) {
+#if defined(LIVE52_R3_V45) && LIVE52_R3_V45
+            volatile unsigned setup_n;
+            GPIOA->BRR = GPIO_Pin_15;
+            for (setup_n = 0U; setup_n < 16U; ++setup_n) { __NOP(); }
+            SPI1->CR2 = SPI_CR2_RXDMAEN | SPI_CR2_TXDMAEN | SPI_CR2_ERRIE;
+            g_transport[TRANSPORT_SPI].state = TRANSPORT_ACTIVE;
+#else
             GPIOA->BRR = GPIO_Pin_15;
             SPI1->CR1 |= SPI_CR1_SPE;
             g_transport[TRANSPORT_SPI].state = TRANSPORT_ACTIVE;
+#endif
         }
 #endif
     }

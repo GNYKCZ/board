@@ -91,9 +91,9 @@ uint32_t PeerBoard_CheckIdle(void)
     if (SPI1->CR1 != SPI_NSS_Hard || SPI1->CR2 != 0U || SPI2->CR1 != SPI_NSS_Hard || SPI2->CR2 != 0U) {
         errors |= BOARD_ERROR_SPI;
     }
-    if (mode(GPIOA,15U) != 8U || mode(GPIOB,3U) != 4U || mode(GPIOB,4U) != 9U ||
+    if (mode(GPIOA,15U) != 8U || mode(GPIOB,3U) != (LIVE52_R3_V45 ? 8U : 4U) || mode(GPIOB,4U) != 9U ||
         mode(GPIOB,5U) != 4U || mode(GPIOB,0U) != 1U || (GPIOB->ODR & GPIO_Pin_0) ||
-        mode(GPIOB,12U) != 8U || mode(GPIOB,13U) != 4U || mode(GPIOB,14U) != 9U ||
+        mode(GPIOB,12U) != 8U || mode(GPIOB,13U) != (LIVE52_R3_V45 ? 8U : 4U) || mode(GPIOB,14U) != 9U ||
         mode(GPIOB,15U) != 4U || mode(GPIOA,8U) != 1U || (GPIOA->ODR & GPIO_Pin_8)) {
         errors |= BOARD_ERROR_GPIO;
     }
@@ -141,7 +141,12 @@ uint32_t PeerBoard_Init(void)
 #else
     GPIOB->BRR = GPIO_Pin_0;
     pin(GPIOB,GPIO_Pin_0,GPIO_Mode_Out_PP); pin(GPIOA,GPIO_Pin_15,GPIO_Mode_IPU);
+#if defined(LIVE52_R3_V45) && LIVE52_R3_V45
+    pin(GPIOB,GPIO_Pin_3,GPIO_Mode_IPD);
+    pin(GPIOB,GPIO_Pin_5,GPIO_Mode_IN_FLOATING);
+#else
     pin(GPIOB,GPIO_Pin_3 | GPIO_Pin_5,GPIO_Mode_IN_FLOATING);
+#endif
     pin(GPIOB,GPIO_Pin_4,GPIO_Mode_AF_PP);
     spi.SPI_Mode = SPI_Mode_Slave; spi.SPI_NSS = SPI_NSS_Hard;
 #endif
@@ -167,7 +172,12 @@ uint32_t PeerBoard_Init(void)
     GPIOA->BRR = GPIO_Pin_8;
     pin(GPIOA,GPIO_Pin_8,GPIO_Mode_Out_PP);
     pin(GPIOB,GPIO_Pin_12,GPIO_Mode_IPU);
+#if defined(LIVE52_R3_V45) && LIVE52_R3_V45
+    pin(GPIOB,GPIO_Pin_13,GPIO_Mode_IPD);
+    pin(GPIOB,GPIO_Pin_15,GPIO_Mode_IN_FLOATING);
+#else
     pin(GPIOB,GPIO_Pin_13 | GPIO_Pin_15,GPIO_Mode_IN_FLOATING);
+#endif
     pin(GPIOB,GPIO_Pin_14,GPIO_Mode_AF_PP);
     SPI_I2S_DeInit(SPI2); SPI_StructInit(&spi);
     spi.SPI_Mode = SPI_Mode_Slave; spi.SPI_NSS = SPI_NSS_Hard;
