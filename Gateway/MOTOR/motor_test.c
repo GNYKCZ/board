@@ -624,7 +624,12 @@ static int receive(const uint8_t f[64],uint32_t now)
 #if !GW_STATE3_DISPLAY_TRACE || (THREE_BOARD_IP570_VENDOR_MATCH < 3 || THREE_BOARD_IP570_VENDOR_MATCH == 8)
             applied_q32=(int64_t)pwm*supply*INT64_C(4294967296)/7200000;
 #endif
-#if LIVE52_RECEIPT
+#if defined(LIVE52_R3_V45) && LIVE52_R3_V45
+            (void)applied_q16;
+            if (Gateway_ConfirmAppliedQ32(three_first+row,applied_q32,now)!=0) {
+                return fail(409U);
+            }
+#elif LIVE52_RECEIPT
             applied_q16=(int32_t)((applied_q32+(applied_q32<0?-32768:32768))/65536);
             if (Gateway_ConfirmVoltage(three_first+row,GatewayLinks_BootEpoch(),applied_q16,now)!=0) {
                 return fail(409U);
@@ -705,7 +710,9 @@ static int receive(const uint8_t f[64],uint32_t now)
 #if !THREE_BOARD_IP570_DRIVE
             if (Gateway_ConfirmApplied(three_first+row,1,now)!=0) { return fail(409U); }
 #endif
+#if !defined(LIVE52_R3_V45) || !LIVE52_R3_V45
             g_gateway_records.public_output_q32[slot]=g_motor_test.u[slot];
+#endif
             g_gateway_records.public_completed=row+1U;
         }
         ++row; g_motor_test.completed=row;

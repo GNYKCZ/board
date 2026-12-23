@@ -52,6 +52,10 @@ int wire_decode_values(const WireFrame *frame, WireRole sender, WireRole recipie
 #if THREE_BOARD_IP570_STATE3
 #define WIRE_DRIVE_SHARE_HEADER_BYTES (WIRE_HEADER_BYTES + 8U)
 #define WIRE_P2_DRIVE_SHARE_BYTES (WIRE_DRIVE_SHARE_HEADER_BYTES + SC_DRIVE_WORDS * FIELD_BYTES + 2U)
+#endif
+#if defined(LIVE52_R3_V45) && LIVE52_R3_V45
+#define WIRE_P2_TRANSFER_MAX_BYTES 140U
+#elif THREE_BOARD_IP570_STATE3
 /* Compact fragments and startup frames must also fit. */
 #if WIRE_P2_DRIVE_SHARE_BYTES > WIRE_P2_COMPACT_MAX_BYTES
 #define WIRE_P2_TRANSFER_MAX_BYTES WIRE_P2_DRIVE_SHARE_BYTES

@@ -354,7 +354,9 @@ int ThreeBoardTest_Poll(uint32_t now)
     if (status == 1) {
         if (step != three_first + row || ThreeBoardTest_CheckOutput(row,output) != 0) { return fail(302U); }
         if (Gateway_ConfirmApplied(step, 1, now) != 0) { return fail(301U); }
+#if !defined(LIVE52_R3_V45) || !LIVE52_R3_V45
         g_gateway_records.public_output_q32[row % 24U] = output;
+#endif
         g_gateway_records.public_completed = ++row;
     }
     if (Gateway_State() == GW_FLOW_DONE) {

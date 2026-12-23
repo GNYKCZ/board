@@ -1,3 +1,265 @@
+#include "peer_service.h"
+#if defined(LIVE52_R3_V45) && LIVE52_R3_V45
+#include "board.h"
+#include "board_transport.h"
+#include "peer_board.h"
+#include "peer_spi2.h"
+#include "test_records.h"
+#include "r3_v45_types.h"
+#if BOARD_ROLE_P1
+#include "usart2_p1.h"
+#endif
+#include "../Build/r3_v45/peer_fixture.inc"
+#include <string.h>
+
+volatile PeerServiceDiagnostics g_peer_service;
+R3PeerState g_r3_peer;
+
+static uint8_t r3_gw_io_busy, r3_spi_io_busy;
+#if BOARD_ROLE_P1
+static uint8_t r3_rx_len;
+#endif
+
+static void r3_service_fail(int8_t err)
+{
+    r3_peer_abort(&g_r3_peer, err);
+    Transport_Stop();
+#if BOARD_ROLE_P1
+    GatewayUart2_Stop();
+#else
+    PeerSPI2_Stop();
+#endif
+    r3_gw_io_busy = 0U;
+    r3_spi_io_busy = 0U;
+    g_peer_service.failure = (unsigned)(-err);
+    g_peer_service.terminal = 1U;
+    g_peer_service.phase = g_r3_peer.phase;
+}
+
+static size_t r3_expected_gw_rx_len(const R3PeerState *st)
+{
+    switch (st->phase) {
+    case R3_PEER_S0_WAIT_GAMMA_U2: return R3_FRAME_HDR_BYTES + 4U * FIELD_BYTES + R3_FRAME_CRC_BYTES;
+    case R3_PEER_S05_WAIT_INIT:
+        if (!st->got_s05_init) { return R3_FRAME_HDR_BYTES + FIELD_BYTES + R3_FRAME_CRC_BYTES; }
+        if (st->party == 1U && st->warm_start && !st->got_s05_warm) {
+            return R3_FRAME_HDR_BYTES + 4U * FIELD_BYTES + R3_FRAME_CRC_BYTES;
+        }
+        return R3_MAX_FRAME_BYTES;
+    case R3_PEER_R3_WAIT_FM: return R3_FRAME_HDR_BYTES + R3_NM * FIELD_BYTES + R3_FRAME_CRC_BYTES;
+    case R3_PEER_R6_WAIT_FB:
+        if (st->step == st->total_steps) { return R3_FRAME_HDR_BYTES + R3_FRAME_CRC_BYTES; }
+        if (st->party == 0U) { return R3_FRAME_HDR_BYTES + FIELD_BYTES + R3_FRAME_CRC_BYTES; }
+        if (!st->got_r6_fb) { return R3_FRAME_HDR_BYTES + 4U * FIELD_BYTES + R3_FRAME_CRC_BYTES; }
+        if (!st->got_r6_fa) { return R3_FRAME_HDR_BYTES + FIELD_BYTES + R3_FRAME_CRC_BYTES; }
+        return R3_MAX_FRAME_BYTES;
+    default: return 0U;
+    }
+}
+
+static int r3_gw_start_rx(size_t expected_len)
+{
+#if BOARD_ROLE_P1
+    r3_rx_len = (uint8_t)expected_len;
+    if (GatewayUart2_Receive(g_client_rx, (uint16_t)expected_len) != 0) { return -1; }
+#else
+    (void)expected_len;
+    if (PeerSPI2_Receive() != 0) { return -1; }
+#endif
+    r3_gw_io_busy = 1U;
+    return 0;
+}
+
+static int r3_gw_start_tx(size_t tx_len)
+{
+
+#if BOARD_ROLE_P1
+    if (GatewayUart2_Send(g_client_tx, (uint16_t)tx_len) != 0) { return -1; }
+#else
+    if (PeerSPI2_Send(g_client_tx, tx_len) != 0) { return -1; }
+#endif
+    r3_gw_io_busy = 2U;
+    return 0;
+}
+
+void PeerService_Init(void)
+{
+    int rc;
+    memset((void *)&g_peer_service, 0, sizeof(g_peer_service));
+    r3_gw_io_busy = 0U;
+    r3_spi_io_busy = 0U;
+    rc = r3_peer_init(&g_r3_peer, BOARD_ROLE_P1 ? 0U : 1U, (uint16_t)R3_STEPS_DEFAULT,
+                      &r3_peer_delta_share, r3_peer_key,
+                      r3_peer_M_share, r3_peer_gamma_M_share);
+    if (rc != R3_OK) {
+        r3_service_fail((int8_t)rc);
+        return;
+    }
+#if BOARD_ROLE_P1
+    if (GatewayUart2_Init() != 0) { r3_service_fail(R3_ERR_ORDER); return; }
+#else
+    if (PeerSPI2_Init() != 0) { r3_service_fail(R3_ERR_ORDER); return; }
+#endif
+    g_peer_service.phase = g_r3_peer.phase;
+    g_peer_service.boot_state = 1U;
+}
+
+int PeerService_Poll(void)
+{
+    size_t out_len = 0U;
+    int rc;
+
+    Transport_Poll();
+    if (g_r3_peer.phase == R3_PEER_DONE || g_r3_peer.phase == R3_PEER_ABORTED) {
+        g_peer_service.terminal = 1U;
+        g_peer_service.phase = g_r3_peer.phase;
+        return 0;
+    }
+
+    /* 1. Handle in-flight SPI1 peer-to-peer DMA (Stage 0.2, Round 1, Round 4). */
+    if (r3_spi_io_busy) {
+        uint32_t st = g_transport[TRANSPORT_SPI].state;
+        if (st == TRANSPORT_ARMED || st == TRANSPORT_ACTIVE) { return 0; }
+        r3_spi_io_busy = 0U;
+        if (st == TRANSPORT_DONE) {
+            size_t rx_n = g_transport[TRANSPORT_SPI].transferred;
+            (void)Transport_Release(TRANSPORT_SPI);
+            ++g_peer_service.frames;
+            if (g_r3_peer.phase == R3_PEER_S0_EXCHANGE_E) {
+                rc = r3_peer_s0_recv_e_frag(&g_r3_peer, g_spi_rx, rx_n, 1);
+            } else if (g_r3_peer.phase == R3_PEER_R1_EXCHANGE_F) {
+                rc = r3_peer_r1_recv_fobs(&g_r3_peer, g_spi_rx, rx_n, 1);
+            } else {
+                rc = r3_peer_r4_recv_o(&g_r3_peer, g_spi_rx, rx_n, 1);
+            }
+        } else {
+            Transport_Stop();
+            if (g_r3_peer.phase == R3_PEER_S0_EXCHANGE_E) {
+                rc = r3_peer_s0_recv_e_frag(&g_r3_peer, NULL, 0U, 0);
+            } else if (g_r3_peer.phase == R3_PEER_R1_EXCHANGE_F) {
+                rc = r3_peer_r1_recv_fobs(&g_r3_peer, NULL, 0U, 0);
+            } else {
+                rc = r3_peer_r4_recv_o(&g_r3_peer, NULL, 0U, 0);
+            }
+        }
+        if (rc != R3_OK) { r3_service_fail((int8_t)rc); }
+        g_peer_service.phase = g_r3_peer.phase;
+        return 1;
+    }
+
+    /* 2. Handle in-flight Gateway DMA (USART2 on P1, SPI2 on P2). */
+    if (r3_gw_io_busy == 1U) {
+        const uint8_t *rx_buf = NULL;
+        size_t rx_n = 0U;
+#if BOARD_ROLE_P1
+        if (g_gateway_uart_error != GW_UART_OK) { r3_service_fail(R3_ERR_CRC); return 1; }
+        if (g_gateway_uart_rx != GW_UART_DONE) { return 0; }
+        rx_buf = g_client_rx;
+        rx_n = r3_rx_len;
+#else
+        if (g_peer_spi2.state == PEER_SPI2_FAULT) { r3_service_fail(R3_ERR_CRC); return 1; }
+        if (g_peer_spi2.state != PEER_SPI2_DONE) { return 0; }
+        rx_buf = PeerSPI2_Data();
+        rx_n = g_peer_spi2.received;
+#endif
+        r3_gw_io_busy = 0U;
+        if (g_r3_peer.phase == R3_PEER_S0_WAIT_GAMMA_U2) {
+            rc = r3_peer_s0_recv_gamma_u2(&g_r3_peer, rx_buf, rx_n);
+        } else if (g_r3_peer.phase == R3_PEER_S05_WAIT_INIT) {
+            rc = r3_peer_s05_recv(&g_r3_peer, rx_buf, rx_n);
+        } else if (g_r3_peer.phase == R3_PEER_R3_WAIT_FM) {
+            rc = r3_peer_r3_recv_fm_and_suffix(&g_r3_peer, rx_buf, rx_n);
+        } else {
+            rc = r3_peer_r6_recv_and_commit(&g_r3_peer, rx_buf, rx_n);
+        }
+#if !BOARD_ROLE_P1
+        (void)PeerSPI2_Release();
+#endif
+        if (rc != R3_OK) { r3_service_fail((int8_t)rc); }
+        g_peer_service.row = g_r3_peer.step;
+        g_peer_service.phase = g_r3_peer.phase;
+        return 1;
+    }
+    if (r3_gw_io_busy == 2U) {
+#if BOARD_ROLE_P1
+        if (g_gateway_uart_error != GW_UART_OK) { r3_service_fail(R3_ERR_CRC); return 1; }
+        if (g_gateway_uart_tx != GW_UART_DONE) { return 0; }
+#else
+        if (g_peer_spi2.state == PEER_SPI2_FAULT) { r3_service_fail(R3_ERR_CRC); return 1; }
+        if (g_peer_spi2.state != PEER_SPI2_DONE) { return 0; }
+        (void)PeerSPI2_Release();
+#endif
+        r3_gw_io_busy = 0U;
+        return 1;
+    }
+
+    /* 3. Kick off next phase action. */
+    switch (g_r3_peer.phase) {
+    case R3_PEER_S0_WAIT_GAMMA_U2:
+    case R3_PEER_S05_WAIT_INIT:
+    case R3_PEER_R3_WAIT_FM:
+    case R3_PEER_R6_WAIT_FB:
+        if (r3_gw_start_rx(r3_expected_gw_rx_len(&g_r3_peer)) != 0) {
+            r3_service_fail(R3_ERR_ORDER);
+        }
+        return 1;
+
+    case R3_PEER_S0_EXCHANGE_E:
+        rc = r3_peer_s0_build_e_frag(&g_r3_peer, g_r3_peer.frag_cursor,
+                                     g_spi_tx, BOARD_SPI_BUFFER_SIZE, &out_len);
+        if (rc != R3_OK || Transport_SPI_Arm((uint16_t)out_len, 500U) != 0) {
+            r3_service_fail((int8_t)(rc != R3_OK ? rc : R3_ERR_ORDER));
+            return 1;
+        }
+        r3_spi_io_busy = 1U;
+        return 1;
+
+    case R3_PEER_S0_SEND_SIGMA0:
+        rc = r3_peer_s0_build_sigma0_frag(&g_r3_peer, g_r3_peer.frag_cursor,
+                                          g_client_tx, BOARD_DMA_BUFFER_SIZE, &out_len);
+        if (rc != R3_OK || r3_gw_start_tx(out_len) != 0) {
+            r3_service_fail((int8_t)(rc != R3_OK ? rc : R3_ERR_ORDER));
+        }
+        return 1;
+
+    case R3_PEER_R1_EXCHANGE_F:
+        rc = r3_peer_r1_build_fobs(&g_r3_peer, g_spi_tx, BOARD_SPI_BUFFER_SIZE, &out_len);
+        if (rc != R3_OK || Transport_SPI_Arm((uint16_t)out_len, 20U) != 0) {
+            r3_service_fail((int8_t)(rc != R3_OK ? rc : R3_ERR_ORDER));
+            return 1;
+        }
+        r3_spi_io_busy = 1U;
+        return 1;
+
+    case R3_PEER_R2_SEND_SIGMAF:
+        rc = r3_peer_r2_build_sigmaf_and_prefix(&g_r3_peer, g_client_tx, BOARD_DMA_BUFFER_SIZE, &out_len);
+        if (rc != R3_OK || r3_gw_start_tx(out_len) != 0) {
+            r3_service_fail((int8_t)(rc != R3_OK ? rc : R3_ERR_ORDER));
+        }
+        return 1;
+
+    case R3_PEER_R4_EXCHANGE_O:
+        rc = r3_peer_r4_build_o(&g_r3_peer, g_spi_tx, BOARD_SPI_BUFFER_SIZE, &out_len);
+        if (rc != R3_OK || Transport_SPI_Arm((uint16_t)out_len, 20U) != 0) {
+            r3_service_fail((int8_t)(rc != R3_OK ? rc : R3_ERR_ORDER));
+            return 1;
+        }
+        r3_spi_io_busy = 1U;
+        return 1;
+
+    case R3_PEER_R5_SEND_VERIFY:
+        rc = r3_peer_r5_build_verify(&g_r3_peer, g_client_tx, BOARD_DMA_BUFFER_SIZE, &out_len);
+        if (rc != R3_OK || r3_gw_start_tx(out_len) != 0) {
+            r3_service_fail((int8_t)(rc != R3_OK ? rc : R3_ERR_ORDER));
+        }
+        return 1;
+
+    default:
+        return 0;
+    }
+}
+
+#else
 /* Last modified: 2026-11-07 22:01:13 UTC+8. */
 #include "peer_service.h"
 #include "board.h"
@@ -901,3 +1163,5 @@ int PeerService_Poll(void)
     if (g_transport[TRANSPORT_SPI].state==TRANSPORT_ACTIVE) { work=1; }
     return work;
 }
+
+#endif

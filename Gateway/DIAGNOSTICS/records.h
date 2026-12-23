@@ -16,7 +16,9 @@ extern volatile GatewayBusinessRecords g_gateway_business_records;
 typedef struct {
     uint32_t status, first_error, fault_vector, assert_file, assert_line;
     uint32_t public_completed, dealer_completed, uart_completed, dealer_max_group_ms;
+#if !defined(LIVE52_R3_V45) || !LIVE52_R3_V45
     int64_t public_output_q32[24];
+#endif
 } GatewayRecords;
 extern volatile GatewayRecords g_gateway_records;
 void Records_Init(void);

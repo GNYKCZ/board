@@ -21,9 +21,15 @@
 #define BOARD_OLED_DC_PORT            GPIOA
 #define BOARD_OLED_DC_PIN             GPIO_Pin_1
 #include "../../Common/wire.h"
+#if defined(LIVE52_R3_V45) && LIVE52_R3_V45
+#define BOARD_DMA_BUFFER_SIZE         140U
+#define BOARD_SPI_BUFFER_SIZE         140U
+#define BOARD_CLIENT_RX_BUFFER_SIZE   140U
+#else
 #define BOARD_DMA_BUFFER_SIZE         64U
 #define BOARD_SPI_BUFFER_SIZE         (WIRE_MAX_TX_BYTES + 2U)
 #define BOARD_CLIENT_RX_BUFFER_SIZE   (WIRE_P2_COMPACT_MAX_BYTES + 1U)
+#endif
 #define BOARD_EXPECTED_HCLK           72000000UL
 #define BOARD_SPI_PRESCALER           (LIVE52_PEER_BR << 3)
 

@@ -1,3 +1,329 @@
+#include "gateway.h"
+#if defined(LIVE52_R3_V45) && LIVE52_R3_V45
+#include "gateway_config.h"
+#include "board.h"
+#include "timebase.h"
+#include "records.h"
+#include "usart1_debug.h"
+#include "usart2_p1.h"
+#include "spi2_p2.h"
+#include "field.h"
+#include "wire.h"
+#include "r3_v45_types.h"
+#include "three_board_test.h"
+#if GW_ENABLE_MOTOR_SPI
+#include "motor_test.h"
+#endif
+#include "../../Build/r3_v45/gateway_fixture.inc"
+#include <string.h>
+
+R3GatewayState g_r3_gateway;
+volatile GatewayCommand g_gateway_command;
+#if GW_LIVE_REFILL_TRACE
+GatewayRefillTiming g_gateway_refill_timing;
+#endif
+
+static uint8_t r3_p1_tx[R3_SPI_BUF_BYTES], r3_p1_rx[R3_SPI_BUF_BYTES];
+static uint8_t r3_p2_tx[R3_SPI_BUF_BYTES], r3_p2_rx[R3_SPI_BUF_BYTES];
+static enum GatewayFlow r3_flow;
+static uint8_t r3_meas_pending, r3_output_ready, r3_fb_pending;
+static int32_t r3_meas_q16[R3_NM];
+static int64_t r3_output_q32, r3_applied_q32;
+static uint64_t r3_output_step;
+static uint8_t r3_substep;
+
+static void r3_gw_broadcast_abort(int8_t err, uint32_t now)
+{
+    size_t len = 0U;
+    r3_gw_abort(&g_r3_gateway, err);
+    if (r3_gw_build_control_msg(&g_r3_gateway, R3_MSG_ABORT, r3_p1_tx, sizeof(r3_p1_tx), &len) == R3_OK) {
+        (void)GatewayUart2_Send(r3_p1_tx, (uint16_t)len);
+        (void)SPI2P2_Start(r3_p1_tx, r3_p2_rx, (uint16_t)len, now, 50U);
+    }
+    r3_flow = GW_FLOW_FAULT;
+    g_gateway_business_records.first_error = (uint32_t)(-err);
+}
+
+void Gateway_Init(void)
+{
+    Records_Init();
+    memset((void *)&g_gateway_command, 0, sizeof(g_gateway_command));
+    memset(&g_r3_gateway, 0, sizeof(g_r3_gateway));
+    r3_flow = GW_FLOW_OFF;
+    r3_meas_pending = r3_output_ready = r3_fb_pending = 0U;
+    r3_substep = 0U;
+    if (GatewayBoard_Init() != 0) { Records_Fail(1U); Records_Freeze(); return; }
+    if (field_self_test() != 0U || wire_self_test() != 0U) { Records_Fail(3U); Records_Freeze(); return; }
+    if (GatewayUart2_Init() != 0 || SPI2P2_Init() != 0) { Records_Fail(4U); Records_Freeze(); return; }
+    g_gateway_records.status = GW_READY;
+#if GW_TEST_THREE_BOARD
+    Records_Progress(PROGRESS_INIT);
+#if GW_ENABLE_MOTOR_SPI
+    if (MotorTest_Init(g_gateway_ms) != 0)
+#else
+    if (ThreeBoardTest_Prepare(g_gateway_ms) != 0)
+#endif
+    { Records_Fail(4U); Records_Freeze(); return; }
+#endif
+}
+
+int Gateway_LoadSession(const GatewaySessionConfig *config, const GatewayLinkDriver *driver, uint32_t now)
+{
+    int32_t zero_x[R3_NO] = {0, 0};
+    int rc;
+    (void)config; (void)driver; (void)now;
+    r3_meas_pending = r3_output_ready = r3_fb_pending = 0U;
+    r3_substep = 0U;
+    rc = r3_gw_init(&g_r3_gateway, (uint16_t)R3_STEPS_DEFAULT,
+                    &r3_gw_delta, &r3_gw_alpha, r3_gw_L_q30,
+                    r3_gw_key_p1, r3_gw_key_p2, r3_gw_key_mask,
+                    0U, zero_x, 0);
+    if (rc != R3_OK) { r3_flow = GW_FLOW_FAULT; return -1; }
+    r3_flow = GW_FLOW_BIND;
+    return 0;
+}
+
+void Gateway_StopSession(void)
+{
+    GatewayUart2_Stop();
+    SPI2P2_Stop();
+    r3_flow = GW_FLOW_STOPPED;
+}
+
+void Gateway_RenewStartupWait(uint32_t now) { (void)now; }
+
+int Gateway_SubmitMeasurement(uint64_t step, const int32_t y_q16[2], uint32_t sample_ms, uint32_t now)
+{
+    (void)sample_ms; (void)now;
+    if (y_q16 == NULL || r3_flow != GW_FLOW_READY || r3_meas_pending) { return -1; }
+    r3_output_step = step;
+    r3_meas_q16[0] = y_q16[0];
+    r3_meas_q16[1] = y_q16[1];
+    r3_meas_pending = 1U;
+    r3_flow = GW_FLOW_ROUND;
+    return 0;
+}
+
+int Gateway_TakeOutput(uint64_t *step, int64_t *output_q32, uint32_t now)
+{
+    (void)now;
+    if (step == NULL || output_q32 == NULL) { return -1; }
+    if (r3_flow == GW_FLOW_FAULT || g_r3_gateway.phase == R3_GW_ABORTED) { return -1; }
+    if (!r3_output_ready) { return 0; }
+    *step = r3_output_step;
+    *output_q32 = r3_output_q32;
+    r3_output_ready = 0U;
+    return 1;
+}
+
+int Gateway_ConfirmApplied(uint64_t step, int accepted, uint32_t now)
+{
+    (void)step;
+    if (!accepted) { r3_gw_broadcast_abort(R3_ERR_ABORTED, now); return -1; }
+    return Gateway_ConfirmAppliedQ32(step, r3_output_q32, now);
+}
+
+int Gateway_PrepareDriveMasks(uint64_t step, uint64_t epoch, uint32_t now)
+{
+    (void)step; (void)epoch; (void)now;
+    return 0;
+}
+
+int Gateway_ConfirmVoltage(uint64_t step, uint64_t epoch, int32_t applied_q16, uint32_t now)
+{
+    (void)epoch;
+    return Gateway_ConfirmAppliedQ32(step, (int64_t)applied_q16 * 65536LL, now);
+}
+
+int Gateway_ConfirmAppliedQ32(uint64_t step, int64_t applied_q32, uint32_t now)
+{
+    int rc;
+    (void)step;
+    if (g_r3_gateway.phase == R3_GW_DONE) {
+        size_t len = 0U;
+        if (r3_gw_build_control_msg(&g_r3_gateway, R3_MSG_DONE, r3_p1_tx, sizeof(r3_p1_tx), &len) == R3_OK) {
+            (void)GatewayUart2_Send(r3_p1_tx, (uint16_t)len);
+            (void)SPI2P2_Start(r3_p1_tx, r3_p2_rx, (uint16_t)len, now, 50U);
+        }
+        r3_flow = GW_FLOW_DONE;
+        return 0;
+    }
+    if (g_r3_gateway.phase != R3_GW_R6_SEND_FB) { return -1; }
+    rc = r3_gw_r6_prepare_feedback(&g_r3_gateway, applied_q32);
+    if (rc != R3_OK) { r3_gw_broadcast_abort((int8_t)rc, now); return -1; }
+    r3_applied_q32 = applied_q32;
+    r3_fb_pending = 1U;
+    r3_substep = 0U;
+    r3_flow = GW_FLOW_MAINTENANCE;
+    return 0;
+}
+
+enum GatewayFlow Gateway_State(void) { return r3_flow; }
+
+const GatewayLinkRequest *Gateway_NextRequest(enum GatewayPort port) { (void)port; return NULL; }
+
+int Gateway_LinkComplete(enum GatewayPort port, uint32_t token, const uint8_t *data,
+                         size_t length, int normal_end, uint32_t now)
+{
+    (void)port; (void)token; (void)data; (void)length; (void)normal_end; (void)now;
+    return 0;
+}
+
+static int r3_gw_drive_step(uint32_t now)
+{
+    size_t len1 = 0U, len2 = 0U;
+    int rc;
+
+    SPI2P2_Poll(now);
+    switch (g_r3_gateway.phase) {
+    case R3_GW_S0_SEND_GAMMA_U2:
+        if (g_spi2_p2.state == SPI2_IDLE || g_spi2_p2.state == SPI2_DONE) {
+            rc = r3_gw_s0_build_gamma_u2_frag(&g_r3_gateway, g_r3_gateway.s0_frags_verified,
+                                              r3_p2_tx, sizeof(r3_p2_tx), &len2);
+            if (rc != R3_OK || SPI2P2_Start(r3_p2_tx, r3_p2_rx, (uint16_t)len2, now, 500U) != 0) {
+                r3_gw_broadcast_abort((int8_t)(rc != R3_OK ? rc : R3_ERR_ORDER), now);
+            }
+            return 1;
+        }
+        return 0;
+
+    case R3_GW_S0_RECV_SIGMA0:
+        if (g_gateway_uart_rx == GW_UART_DONE && g_spi2_p2.state == SPI2_DONE) {
+            rc = r3_gw_s0_recv_sigma0_pair(&g_r3_gateway, g_r3_gateway.s0_frags_verified,
+                                           r3_p1_rx, R3_MAX_FRAME_BYTES, 1,
+                                           r3_p2_rx, g_spi2_p2.transferred, 1);
+            if (rc != R3_OK) { r3_gw_broadcast_abort((int8_t)rc, now); }
+            r3_substep = 0U;
+            return 1;
+        }
+        return 0;
+
+    case R3_GW_S05_SEND_INIT:
+        if (r3_substep == 0U) {
+            rc = r3_gw_s05_build_p1_init(&g_r3_gateway, r3_p1_tx, sizeof(r3_p1_tx), &len1);
+            if (rc != R3_OK) { r3_gw_broadcast_abort((int8_t)rc, now); return 1; }
+            (void)GatewayUart2_Send(r3_p1_tx, (uint16_t)len1);
+            rc = r3_gw_s05_build_p2_init(&g_r3_gateway, r3_p2_tx, sizeof(r3_p2_tx), &len2);
+            if (rc != R3_OK) { r3_gw_broadcast_abort((int8_t)rc, now); return 1; }
+            (void)SPI2P2_Start(r3_p2_tx, r3_p2_rx, (uint16_t)len2, now, 500U);
+            r3_substep = 1U;
+            return 1;
+        }
+        if (g_spi2_p2.state == SPI2_DONE) {
+            if (r3_substep == 1U && g_r3_gateway.warm_start) {
+                rc = r3_gw_s05_build_p2_warm(&g_r3_gateway, r3_p2_tx, sizeof(r3_p2_tx), &len2);
+                if (rc != R3_OK) { r3_gw_broadcast_abort((int8_t)rc, now); return 1; }
+                (void)SPI2P2_Start(r3_p2_tx, r3_p2_rx, (uint16_t)len2, now, 500U);
+                r3_substep = 2U;
+                return 1;
+            }
+            {
+                uint8_t frag = (uint8_t)(r3_substep - (g_r3_gateway.warm_start ? 2U : 1U));
+                rc = r3_gw_build_prep_frag(&g_r3_gateway, 1U, frag, r3_p2_tx, sizeof(r3_p2_tx), &len2);
+                if (rc != R3_OK) { r3_gw_broadcast_abort((int8_t)rc, now); return 1; }
+                (void)SPI2P2_Start(r3_p2_tx, r3_p2_rx, (uint16_t)len2, now, 500U);
+                ++r3_substep;
+                if (g_r3_gateway.phase == R3_GW_R2_RECV_SIGMAF) { r3_flow = GW_FLOW_READY; }
+                return 1;
+            }
+        }
+        return 0;
+
+    case R3_GW_R2_RECV_SIGMAF:
+        if (g_gateway_uart_rx == GW_UART_DONE && g_spi2_p2.state == SPI2_DONE) {
+            rc = r3_gw_r2_verify_gate1(&g_r3_gateway,
+                                       r3_p1_rx, R3_FRAME_HDR_BYTES + R3_NO * FIELD_BYTES + R3_FRAME_CRC_BYTES, 1,
+                                       r3_p2_rx, g_spi2_p2.transferred, 1);
+            if (rc != R3_OK) { r3_gw_broadcast_abort((int8_t)rc, now); }
+            return 1;
+        }
+        return 0;
+
+    case R3_GW_R3_SEND_FM:
+        if (r3_meas_pending) {
+            r3_meas_pending = 0U;
+            rc = r3_gw_r3_build_fm(&g_r3_gateway, r3_meas_q16, r3_p1_tx, sizeof(r3_p1_tx), &len1);
+            if (rc != R3_OK) { r3_gw_broadcast_abort((int8_t)rc, now); return 1; }
+            (void)GatewayUart2_Send(r3_p1_tx, (uint16_t)len1);
+            (void)SPI2P2_Start(r3_p1_tx, r3_p2_rx, (uint16_t)len1, now, 20U);
+            return 1;
+        }
+        return 0;
+
+    case R3_GW_R5_RECV_VERIFY:
+        if (g_gateway_uart_rx == GW_UART_DONE && g_spi2_p2.state == SPI2_DONE) {
+            size_t expect = (g_r3_gateway.step == g_r3_gateway.total_steps)
+                            ? (R3_FRAME_HDR_BYTES + 2U * FIELD_BYTES + R3_FRAME_CRC_BYTES)
+                            : R3_MAX_FRAME_BYTES;
+            rc = r3_gw_r5_verify_gate2(&g_r3_gateway,
+                                       r3_p1_rx, expect, 1,
+                                       r3_p2_rx, g_spi2_p2.transferred, 1,
+                                       &r3_output_q32);
+            if (rc != R3_OK) { r3_gw_broadcast_abort((int8_t)rc, now); return 1; }
+            r3_output_ready = 1U;
+            r3_flow = GW_FLOW_APPLY;
+            return 1;
+        }
+        return 0;
+
+    case R3_GW_R6_SEND_FB:
+        if (r3_fb_pending && (g_spi2_p2.state == SPI2_IDLE || g_spi2_p2.state == SPI2_DONE)) {
+            if (r3_substep == 0U) {
+                rc = r3_gw_r6_build_p1(&g_r3_gateway, r3_p1_tx, sizeof(r3_p1_tx), &len1);
+                if (rc != R3_OK) { r3_gw_broadcast_abort((int8_t)rc, now); return 1; }
+                (void)GatewayUart2_Send(r3_p1_tx, (uint16_t)len1);
+                rc = r3_gw_r6_build_p2_fb(&g_r3_gateway, r3_p2_tx, sizeof(r3_p2_tx), &len2);
+                if (rc != R3_OK) { r3_gw_broadcast_abort((int8_t)rc, now); return 1; }
+                (void)SPI2P2_Start(r3_p2_tx, r3_p2_rx, (uint16_t)len2, now, 20U);
+                r3_substep = 1U;
+                return 1;
+            }
+            if (r3_substep == 1U) {
+                rc = r3_gw_r6_build_p2_fa(&g_r3_gateway, r3_p2_tx, sizeof(r3_p2_tx), &len2);
+                if (rc != R3_OK) { r3_gw_broadcast_abort((int8_t)rc, now); return 1; }
+                (void)SPI2P2_Start(r3_p2_tx, r3_p2_rx, (uint16_t)len2, now, 20U);
+                r3_substep = 2U;
+                return 1;
+            }
+            {
+                uint8_t frag = (uint8_t)(r3_substep - 2U);
+                uint16_t next_step = (uint16_t)(g_r3_gateway.step + 1U);
+                rc = r3_gw_build_prep_frag(&g_r3_gateway, next_step, frag, r3_p2_tx, sizeof(r3_p2_tx), &len2);
+                if (rc != R3_OK) { r3_gw_broadcast_abort((int8_t)rc, now); return 1; }
+                (void)SPI2P2_Start(r3_p2_tx, r3_p2_rx, (uint16_t)len2, now, 20U);
+                ++r3_substep;
+                if (g_r3_gateway.phase == R3_GW_R2_RECV_SIGMAF) {
+                    r3_fb_pending = 0U;
+                    r3_flow = GW_FLOW_READY;
+                }
+                return 1;
+            }
+        }
+        return 0;
+
+    default:
+        return 0;
+    }
+}
+
+int Gateway_Poll(void)
+{
+    int progressed = 0;
+    USART1Debug_Poll();
+#if GW_TEST_THREE_BOARD
+#if GW_ENABLE_MOTOR_SPI
+    progressed |= MotorTest_Poll(g_gateway_ms);
+#else
+    progressed |= ThreeBoardTest_Poll(g_gateway_ms);
+#endif
+#endif
+    if (r3_flow >= GW_FLOW_BIND && r3_flow <= GW_FLOW_MAINTENANCE) {
+        progressed |= r3_gw_drive_step(g_gateway_ms);
+    }
+    return progressed;
+}
+
+#else
 /* Last modified: 2026-11-07 22:01:13 UTC+8. */
 #include "gateway.h"
 #include "gateway_config.h"
@@ -837,3 +1163,5 @@ static int business_poll(uint32_t now)
     }
     return work;
 }
+
+#endif

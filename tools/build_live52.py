@@ -13,7 +13,8 @@ BASELINE = ROOT / 'firmware/live52-rt07-retry/build.json'
 BASE_DEFINES = b'LIVE52_BENCH=0,LIVE52_FAST_LINKS=7,LIVE52_RETRY=1,'
 
 
-def build(uv, mask, bench=False, retry=False, receipt=False, compact=False, guard=False, shared=False, mg1125=False, gpio10=False, cplus=False):
+def build(uv, mask, bench=False, retry=False, receipt=False, compact=False, guard=False, shared=False, mg1125=False, gpio10=False, cplus=False, r3_v45=False):
+    cplus = cplus or r3_v45
     gpio10 = gpio10 or cplus
     mg1125 = mg1125 or gpio10
     shared = shared or mg1125
@@ -47,7 +48,13 @@ def build(uv, mask, bench=False, retry=False, receipt=False, compact=False, guar
     if gpio10:
         target += 'GPIO10'
         variant.update(motor_gpio_mhz=dict(sck=10, mosi=10, miso=10, ready=10, cs=2))
-    if cplus:
+    if r3_v45:
+        from live52_r3_v45_fixture import generate as generate_r3_v45
+        target += 'R3V45'
+        variant.update(cplus=True, r3_v45=True, r3_v45_fixture=generate_r3_v45(),
+                       arithmetic='p25519-cortex-m3-fused',
+                       arithmetic_boards=['G', 'P1', 'P2'], dot_lengths=[5, 8, 2])
+    elif cplus:
         target += 'CPlus'
         variant.update(cplus=True, arithmetic='p25519-cortex-m3-fused',
                        arithmetic_boards=['G', 'P1', 'P2'], dot_lengths=[5, 8, 2])
@@ -81,7 +88,9 @@ def build(uv, mask, bench=False, retry=False, receipt=False, compact=False, guar
                 defines += 'LIVE52_MG_GPIO10=1,'
         if cplus and board in variant['arithmetic_boards']:
             defines += 'LIVE52_CPLUS=1,'
-            # Add the assembler next to field.c in the board's own Keil group.
+            if r3_v45:
+                defines += 'LIVE52_R3_V45=1,'
+            # Add the assembler (and R3 v4.5 C files) next to field.c in the board's own Keil group.
             tree = ET.fromstring(xml)
             groups = [files for files in tree.findall('.//Group/Files')
                       if any(f.findtext('FileName') == 'field.c' for f in files.findall('File'))]
@@ -91,6 +100,20 @@ def build(uv, mask, bench=False, retry=False, receipt=False, compact=False, guar
             ET.SubElement(source, 'FileName').text = 'p25519_m3.s'
             ET.SubElement(source, 'FileType').text = '2'
             ET.SubElement(source, 'FilePath').text = r'..\experiments\p25519\p25519_m3.s'
+            if r3_v45:
+                extra_c = [('r3_v45_common.c', r'..\Common\r3_v45_common.c')]
+                if board == 'G':
+                    extra_c.append(('r3_v45_gateway.c', r'.\APP\r3_v45_gateway.c'))
+                    inc = tree.find('.//Cads/VariousControls/IncludePath')
+                    if inc is not None and r'..\Common' not in (inc.text or ''):
+                        inc.text = (inc.text or '') + r';..\Common'
+                else:
+                    extra_c.append(('r3_v45_peer.c', r'..\Common\r3_v45_peer.c'))
+                for fname, fpath in extra_c:
+                    cnode = ET.SubElement(groups[0], 'File')
+                    ET.SubElement(cnode, 'FileName').text = fname
+                    ET.SubElement(cnode, 'FileType').text = '1'
+                    ET.SubElement(cnode, 'FilePath').text = fpath
             xml = ET.tostring(tree, encoding='utf-8', xml_declaration=True)
         xml = xml.replace(BASE_DEFINES, defines.encode(), 1)
         controls = ET.fromstring(xml).findall('.//Cads/VariousControls/Define')
@@ -172,7 +195,9 @@ if __name__ == '__main__':
     parser.add_argument('--mg1125', action='store_true', help='short M-G frames at 1.125 MHz, implies --shared')
     parser.add_argument('--gpio10', action='store_true', help='10 MHz M-G outputs except 2 MHz CS, implies --mg1125')
     parser.add_argument('--cplus', action='store_true', help='Cortex-M3 fused arithmetic on G/P1/P2, implies --gpio10')
+    parser.add_argument('--r3-v45', action='store_true', help='Research 3 v4.5 malicious-secure protocol on G/P1/P2, implies --cplus')
     args = parser.parse_args()
+    args.cplus |= args.r3_v45
     args.gpio10 |= args.cplus
     args.mg1125 |= args.gpio10
     args.shared |= args.mg1125
@@ -187,4 +212,4 @@ if __name__ == '__main__':
     if args.links is None:
         args.links = 0 if args.bench else 7
         args.retry = args.retry or not args.bench
-    build(args.uv.resolve(), args.links, args.bench, args.retry, args.receipt, args.compact, args.guard, args.shared, args.mg1125, args.gpio10, args.cplus)
+    build(args.uv.resolve(), args.links, args.bench, args.retry, args.receipt, args.compact, args.guard, args.shared, args.mg1125, args.gpio10, args.cplus, args.r3_v45)

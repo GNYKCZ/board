@@ -28,4 +28,8 @@
 #define LIVE52_PEER_HZ  (72000000U >> (LIVE52_PEER_BR + 1U))
 #define LIVE52_P2_HZ    (36000000U >> (LIVE52_P2_BR + 1U))
 #define LIVE52_MOTOR_HZ (72000000U >> (LIVE52_MOTOR_BR + 1U))
+
+#ifndef LIVE52_R3_V45
+#define LIVE52_R3_V45 0
+#endif
 #endif
