@@ -1,0 +1,12 @@
+﻿阶段,用例,会话,固件配置,攻击/故障机制,G 终态,G 错误码,故障拍,G 交付数,M 执行数,M 故障拍 read_seen,结论
+Stage2B 带电机实驱,attack1_gate2_u,57/2,G/P2/M 原版 RT + 恶意 P1,P1 第 200 拍轮 5 篡改 u_share (+10V) 并重算合法 CRC16,phase=9 (ABORT),-11 (R3_ERR_GATE2_ALPHA),200,199,199,0,PASS
+Stage2B 带电机实驱,attack2_gate1_fobs,58/2,G/P2/M 原版 RT + 恶意 P1,P1 第 200 拍轮 1 SPI1 篡改 F_obs 并重算合法 CRC16,phase=9 (ABORT),-9 (R3_ERR_GATE1),200,199,199,0,PASS
+Stage2B 带电机实驱,attack3_gate2_o_mac,59/2,G/P2/M 原版 RT + 恶意 P1,P1 第 200 拍轮 4 SPI1 篡改 O_obs (u/t 保持诚实，合法 CRC16),phase=9 (ABORT),-10 (R3_ERR_GATE2_MAC),200,199,199,0,PASS
+Stage2B 带电机实驱,attack4_malicious_drop,60/2,G/P2/M 原版 RT + 恶意 P1,P1 第 200 拍轮 4 恶意拒发对端帧并静默装死,phase=9 (ABORT),-7 (R3_ERR_MISSING_PEER),200,199,199,0,PASS
+Stage2B 带电机实驱,attack5_physical_p1_nrst,61/2,四板 100% 原版 RT,稳态运行中硬件拉低 P1 NRST 复位脚模拟物理宕机,phase=9 (ABORT),-7 (R3_ERR_MISSING_PEER),344,343,343,0,PASS
+Stage2A 无电机实板,bench_gate1,Bench,四板 Bench,第 50 拍篡改 sigma^F (合法 CRC16),phase=9 (ABORT),-9 (R3_ERR_GATE1),50,49,49,0,PASS
+Stage2A 无电机实板,bench_gate2_mac,Bench,四板 Bench,第 50 拍篡改 sigma^O (合法 CRC16),phase=9 (ABORT),-10 (R3_ERR_GATE2_MAC),50,49,49,0,PASS
+Stage2A 无电机实板,bench_gate2_alpha,Bench,四板 Bench,第 50 拍篡改 u/t (合法 CRC16),phase=9 (ABORT),-11 (R3_ERR_GATE2_ALPHA),50,49,49,0,PASS
+Stage2A 无电机实板,bench_r5_missing,Bench,四板 Bench,第 50 拍注入轮 5 缺帧标志,phase=9 (ABORT),-7 (R3_ERR_MISSING_PEER),50,49,49,0,PASS
+Stage2A 无电机实板,bench_phys_p1_nrst,Bench,四板 Bench,第 35 拍后硬件拉低 P1 NRST,phase=9 (ABORT),-7 (R3_ERR_MISSING_PEER),36,35,35,0,PASS
+Stage2A 无电机实板,bench_phys_p2_nrst,Bench,四板 Bench,第 35 拍后硬件拉低 P2 NRST,phase=9 (ABORT),-7 (R3_ERR_MISSING_PEER),36,35,35,0,PASS
