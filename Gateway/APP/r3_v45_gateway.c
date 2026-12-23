@@ -537,7 +537,7 @@ int r3_gw_r6_prepare_feedback(R3GatewayState *st, int64_t a_q32)
     }
     a_vec[0] = a_q32;
     u_vec[0] = st->last_u_q32;
-    rc = r3_compute_feedback_q16(d_q16, st->L_q30, a_vec, u_vec);
+    rc = r3_compute_feedback_q16(d_q16, (const int32_t (*)[R3_NU])st->L_q30, a_vec, u_vec);
     if (rc != R3_OK) { r3_gw_abort(st, (int8_t)rc); return rc; }
     rc = r3_round_q32_to_q16(a_q32, &a_q16);
     if (rc != R3_OK) { r3_gw_abort(st, (int8_t)rc); return rc; }

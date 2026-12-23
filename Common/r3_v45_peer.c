@@ -1,3 +1,7 @@
+#include "board_config.h"
+#ifndef BOARD_ROLE_P1
+#error BOARD_ROLE_P1 must be defined by board_config.h for ODR consistency
+#endif
 #include "r3_v45_types.h"
 #include <string.h>
 

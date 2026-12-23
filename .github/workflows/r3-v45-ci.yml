@@ -32,3 +32,27 @@ jobs:
         run: |
           python3 tests/test_live52_cplus.py
           python3 tests/test_live52_cplus.py --bench
+
+      - name: Build Research 3 v4.5 firmware (RT & Bench) with 0 warnings
+        run: make -j2 r3-v45
+
+      - name: Verify STM32F103C8T6 RAM (<= 17.5 KB) and Flash (<= 60 KB) redlines
+        run: |
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          for t in ("Live52RT07RetryReceiptCompactGuardSharedMG1125GPIO10R3V45",
+                    "Live52Bench07RetryReceiptCompactGuardSharedMG1125GPIO10R3V45"):
+              m = json.loads((Path("Build") / t / "manifest.json").read_text())
+              for b in ("G", "P1", "P2"):
+                  s = m["sizes"][b]
+                  assert s["ram_stack"] >= 4096, (t, b, s)
+                  assert s["ram_total"] <= 17920, f"{t} {b} RAM {s['ram_total']} > 17920"
+                  assert s["flash"] <= 61440, f"{t} {b} Flash {s['flash']} > 61440"
+                  print(f"OK {t} {b}: Flash={s['flash']} B (<=61440), RAM={s['ram_total']} B (<=17920, stack={s['ram_stack']} B)")
+          PY
+
+      - name: Run Four-Node ARM Thumb-2 Emulation (4096 steps, 22 attacks, stack paint, warm start)
+        run: |
+          python3 tests/test_r3_v45_emu.py
+          python3 tests/test_r3_v45_emu.py --bench

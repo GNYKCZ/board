@@ -28,7 +28,7 @@ static uint8_t r3_p2_tx[R3_SPI_BUF_BYTES], r3_p2_rx[R3_SPI_BUF_BYTES];
 static enum GatewayFlow r3_flow;
 static uint8_t r3_meas_pending, r3_output_ready, r3_fb_pending;
 static int32_t r3_meas_q16[R3_NM];
-static int64_t r3_output_q32, r3_applied_q32;
+static int64_t r3_output_q32;
 static uint64_t r3_output_step;
 static uint8_t r3_substep;
 
@@ -151,7 +151,6 @@ int Gateway_ConfirmAppliedQ32(uint64_t step, int64_t applied_q32, uint32_t now)
     if (g_r3_gateway.phase != R3_GW_R6_SEND_FB) { return -1; }
     rc = r3_gw_r6_prepare_feedback(&g_r3_gateway, applied_q32);
     if (rc != R3_OK) { r3_gw_broadcast_abort((int8_t)rc, now); return -1; }
-    r3_applied_q32 = applied_q32;
     r3_fb_pending = 1U;
     r3_substep = 0U;
     r3_flow = GW_FLOW_MAINTENANCE;

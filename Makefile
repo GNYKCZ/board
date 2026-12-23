@@ -245,3 +245,7 @@ clean:
 	       P2/Build/$(CPLUS_RT_TARGET) P2/Build/$(CPLUS_BENCH_TARGET) \
 	       P2/Build/$(R3V45_RT_TARGET) P2/Build/$(R3V45_BENCH_TARGET) \
 	       Build/receipt Build/r3_v45
+
+test-r3-v45: r3-v45
+	$(PYTHON) tests/test_r3_v45_emu.py
+	$(PYTHON) tests/test_r3_v45_emu.py --bench
