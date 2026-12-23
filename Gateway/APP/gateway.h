@@ -48,7 +48,22 @@ int Gateway_TakeOutput(uint64_t *step, int64_t *output_q32, uint32_t now);
 int Gateway_ConfirmApplied(uint64_t step, int accepted, uint32_t now);
 int Gateway_PrepareDriveMasks(uint64_t step, uint64_t epoch, uint32_t now);
 #if defined(LIVE52_R3_V45) && LIVE52_R3_V45
+#include "r3_v45_types.h"
+extern R3GatewayState g_r3_gateway;
+extern uint16_t g_r3_fault_step;
+extern int8_t g_r3_last_error;
+#if LIVE52_BENCH
+extern uint8_t g_r3_tamper_mode;
+extern uint16_t g_r3_tamper_step;
+#endif
 int Gateway_ConfirmAppliedQ32(uint64_t step, int64_t applied_q32, uint32_t now);
+int Gateway_R3SeedInitial(const int32_t preview_state[4], uint32_t now);
+int Gateway_R3ReadyToRun(void);
+void Gateway_R3CommitStartup(void);
+int Gateway_R3TerminalBegin(uint32_t now);
+int Gateway_R3TerminalPoll(uint32_t now);
+unsigned Gateway_R3BootStage(void);
+void Gateway_R3InitialTiming(uint16_t ticks[5], uint16_t attempts[4], uint32_t *stage);
 #endif
 #if LIVE52_RECEIPT
 int Gateway_ConfirmVoltage(uint64_t step, uint64_t epoch, int32_t applied_q16, uint32_t now);

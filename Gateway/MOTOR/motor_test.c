@@ -795,6 +795,13 @@ int MotorTest_Start(uint32_t now)
         now-last_hello>=400U || Gateway_State()!=GW_FLOW_READY ||
         GatewayLinks_StartupLost()) { return -1; }
 #if THREE_BOARD_IP570_DRIVE
+#if defined(LIVE52_R3_V45) && LIVE52_R3_V45
+    if (!preview_sequence || now-preview_at>=20U || (g_motor_test.session>>63)) { return -1; }
+    if (ThreeBoardTest_Start(now)!=0) { return -1; }
+    if (Gateway_R3SeedInitial(preview_state,now)!=0) { return -1; }
+    initial_sequence=preview_sequence; g_motor_test.initial_preview=initial_sequence;
+    memset(&g_motor_budget,0,sizeof(g_motor_budget));
+#else
     {
         WireSeedStream seed;
         uint8_t shares[INIT_STATE_BYTES]={0};
@@ -820,8 +827,11 @@ int MotorTest_Start(uint32_t now)
         initial_sequence=preview_sequence; g_motor_test.initial_preview=initial_sequence;
         memset(&g_motor_budget,0,sizeof(g_motor_budget));
     }
-#endif
     if (ThreeBoardTest_Start(now)!=0) { return -1; }
+#endif
+#else
+    if (ThreeBoardTest_Start(now)!=0) { return -1; }
+#endif
 #if IP570_EXPERIMENT_C
     c_begin(now);
 #endif

@@ -1,3 +1,61 @@
+#include "hardware_links.h"
+#if defined(LIVE52_R3_V45) && LIVE52_R3_V45
+#include "gateway.h"
+#include <string.h>
+
+static uint64_t r3_boot_epoch;
+
+int GatewayLinks_Configure(const uint8_t binding[32], uint64_t first,
+                           const uint8_t fingerprints[2][32])
+{
+    (void)binding; (void)first; (void)fingerprints;
+    return 0;
+}
+
+const GatewayLinkDriver *GatewayLinks_Driver(void) { return NULL; }
+
+int GatewayLinks_TerminalBegin(uint64_t last, const uint8_t manifest[32], unsigned passed,
+                               unsigned count, uint32_t error, uint32_t now)
+{
+    (void)last; (void)manifest; (void)passed; (void)count; (void)error;
+    return Gateway_R3TerminalBegin(now);
+}
+
+int GatewayLinks_TerminalPoll(uint32_t now) { return Gateway_R3TerminalPoll(now); }
+int GatewayLinks_Busy(void) { return 0; }
+void GatewayLinks_SetBootEpoch(uint32_t boot_id) { r3_boot_epoch = (uint64_t)boot_id << 32; }
+uint64_t GatewayLinks_BootEpoch(void) { return r3_boot_epoch; }
+int GatewayLinks_ReadyToRun(void) { return Gateway_R3ReadyToRun(); }
+int GatewayLinks_StartupLost(void) { return Gateway_State() == GW_FLOW_FAULT ? 1 : 0; }
+void GatewayLinks_CommitStartup(void) { Gateway_R3CommitStartup(); }
+void GatewayLinks_RequestStart(uint32_t now) { (void)now; }
+
+int GatewayLinks_SeedInitial(const uint8_t p2_state[INIT_STATE_BYTES], uint64_t nonce, uint32_t now)
+{
+    (void)p2_state; (void)nonce; (void)now;
+    return 0;
+}
+
+#if THREE_BOARD_IP570_DRIVE
+GatewayBootIssue GatewayLinks_BootIssue(void)
+{
+    GatewayBootIssue issue;
+    issue.event = g_r3_last_error ? "r3_abort" : "none";
+    issue.stage = Gateway_R3BootStage();
+    issue.port = 0U;
+    issue.state = g_r3_gateway.step;
+    issue.error = g_r3_last_error < 0 ? (unsigned)(-g_r3_last_error) : 0U;
+    return issue;
+}
+GatewayBootIssue GatewayLinks_BootRetry(void) { return GatewayLinks_BootIssue(); }
+GatewayBootIssue GatewayLinks_FirstReadyLoss(void) { return GatewayLinks_BootIssue(); }
+unsigned GatewayLinks_BootStage(void) { return Gateway_R3BootStage(); }
+void GatewayLinks_InitialTiming(uint16_t ticks[5], uint16_t attempts[4], uint32_t *stage)
+{
+    Gateway_R3InitialTiming(ticks, attempts, stage);
+}
+#endif
+#else
 /* Last modified: 2026-11-07 15:27:04 UTC+8. */
 #include "hardware_links.h"
 #include "gateway.h"
@@ -505,3 +563,5 @@ int GatewayLinks_TerminalPoll(uint32_t now)
     GatewayUart2_Stop(); terminal_active = 0U;
     return result;
 }
+
+#endif

@@ -16,6 +16,9 @@ void GatewayUart2_Stop(void);
 extern volatile enum GatewayUartState g_gateway_uart_rx, g_gateway_uart_tx;
 extern volatile enum GatewayUartError g_gateway_uart_error;
 extern volatile uint32_t g_gateway_uart_fault[4]; /* SR, DMA flags, RX/TX remaining */
+#if defined(LIVE52_R3_V45) && LIVE52_R3_V45
+extern volatile uint16_t g_gateway_uart_rx_received;
+#endif
 void GatewayUart2_RxIRQ(void);
 void GatewayUart2_TxIRQ(void);
 void GatewayUart2_USARTIRQ(void);

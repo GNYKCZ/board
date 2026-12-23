@@ -29,12 +29,18 @@ void r3_gw_abort(R3GatewayState *st, int8_t err)
     st->phase = R3_GW_ABORTED;
 }
 
-static int r3_gw_prepare_step_material(R3GatewayState *st, uint16_t target_step, int32_t applied_q16)
+int r3_gw_precompute_step(R3GatewayState *st, uint16_t target_step)
 {
     R3Stream s2;
-    FieldElement v_tot[R3_NS], z_tot[R3_NR_AUG], a_field;
+    FieldElement v_tot[R3_NS], z_tot[R3_NR_AUG];
     unsigned r, c, j;
 
+    if (st == NULL || target_step == 0U || target_step > st->total_steps) {
+        return R3_ERR_ARG;
+    }
+    if (st->precomputed_step == target_step) {
+        return R3_OK;
+    }
     if (r3_stream_init(&st->stream, st->key_p1, R3_DOM_STEP, 1U, target_step) != R3_OK ||
         r3_stream_init(&s2, st->key_p2, R3_DOM_STEP, 2U, target_step) != R3_OK) {
         return R3_ERR_STREAM;
@@ -54,10 +60,6 @@ static int r3_gw_prepare_step_material(R3GatewayState *st, uint16_t target_step,
     } else {
         memcpy(st->next_v_total, v_tot, sizeof(v_tot));
     }
-
-    /* F_{target,a} = a_{target-1}^q16 - V_{target,a} */
-    (void)field_from_i64(&a_field, (int64_t)applied_q16);
-    p255_sub(&st->f_a_next, &a_field, &v_tot[2]);
 
     /* 2. Gamma^V_{k,2} = Delta * V_k - Gamma^V_{k,1} */
     for (c = 0U; c < R3_NS; ++c) {
@@ -127,7 +129,66 @@ static int r3_gw_prepare_step_material(R3GatewayState *st, uint16_t target_step,
         r3_gw_wipe(&smask, sizeof(smask));
     }
     r3_gw_wipe(&s2, sizeof(s2));
+    st->precomputed_step = target_step;
     return R3_OK;
+}
+
+static int r3_gw_prepare_step_material(R3GatewayState *st, uint16_t target_step, int32_t applied_q16)
+{
+    FieldElement a_field;
+    const FieldElement *v_a;
+    int rc = r3_gw_precompute_step(st, target_step);
+    if (rc != R3_OK) { return rc; }
+    v_a = (target_step == 1U) ? &st->v_total[2] : &st->next_v_total[2];
+    (void)field_from_i64(&a_field, (int64_t)applied_q16);
+    p255_sub(&st->f_a_next, &a_field, v_a);
+    return R3_OK;
+}
+
+int r3_gw_s05_configure_initial(R3GatewayState *st, uint8_t warm_start,
+                                const int32_t init_x_obs_q16[R3_NO], int32_t init_a0_q16)
+{
+    int rc;
+    if (st == NULL || st->phase != R3_GW_S05_SEND_INIT) { return R3_ERR_ORDER; }
+    st->warm_start = warm_start ? 1U : 0U;
+    st->last_a_q16 = init_a0_q16;
+    if (st->warm_start) {
+        R3Stream sw;
+        FieldElement x1[R3_NO], gx1[R3_NO];
+        unsigned j;
+        if (init_x_obs_q16 == NULL) { return R3_ERR_ARG; }
+        st->last_d_q16[0] = init_x_obs_q16[0];
+        st->last_d_q16[1] = init_x_obs_q16[1];
+        if (r3_stream_init(&sw, st->key_p1, R3_DOM_WARM_INIT, 1U, 0U) != R3_OK) {
+            r3_gw_abort(st, R3_ERR_STREAM);
+            return R3_ERR_STREAM;
+        }
+        for (j = 0U; j < R3_NO; ++j) {
+            if (r3_stream_field(&sw, &x1[j]) != R3_OK) {
+                r3_gw_wipe(&sw, sizeof(sw));
+                r3_gw_abort(st, R3_ERR_STREAM);
+                return R3_ERR_STREAM;
+            }
+        }
+        for (j = 0U; j < R3_NO; ++j) {
+            if (r3_stream_field(&sw, &gx1[j]) != R3_OK) {
+                r3_gw_wipe(&sw, sizeof(sw));
+                r3_gw_abort(st, R3_ERR_STREAM);
+                return R3_ERR_STREAM;
+            }
+        }
+        for (j = 0U; j < R3_NO; ++j) {
+            FieldElement xf, dxf;
+            (void)field_from_i64(&xf, (int64_t)init_x_obs_q16[j]);
+            p255_sub(&st->warm_x2[j], &xf, &x1[j]);
+            (void)field_mul(&dxf, &st->delta, &xf);
+            p255_sub(&st->warm_gx2[j], &dxf, &gx1[j]);
+        }
+        r3_gw_wipe(&sw, sizeof(sw));
+    }
+    rc = r3_gw_prepare_step_material(st, 1U, init_a0_q16);
+    if (rc != R3_OK) { r3_gw_abort(st, (int8_t)rc); }
+    return rc;
 }
 
 int r3_gw_init(R3GatewayState *st, uint16_t total_steps,

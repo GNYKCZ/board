@@ -222,6 +222,7 @@ typedef struct {
 
     uint16_t step;
     uint16_t total_steps;
+    uint16_t precomputed_step;
     uint8_t phase;
     uint8_t warm_start;
     uint8_t s0_frags_verified;
@@ -286,6 +287,9 @@ int r3_gw_s0_build_gamma_u2_frag(R3GatewayState *st, uint8_t frag_idx, uint8_t *
 int r3_gw_s0_recv_sigma0_pair(R3GatewayState *st, uint8_t frag_idx,
                               const uint8_t *p1_frame, size_t p1_len, int p1_present,
                               const uint8_t *p2_frame, size_t p2_len, int p2_present);
+int r3_gw_precompute_step(R3GatewayState *st, uint16_t target_step);
+int r3_gw_s05_configure_initial(R3GatewayState *st, uint8_t warm_start,
+                                const int32_t init_x_obs_q16[R3_NO], int32_t init_a0_q16);
 int r3_gw_s05_build_p1_init(R3GatewayState *st, uint8_t *out, size_t cap, size_t *out_len);
 int r3_gw_s05_build_p2_init(R3GatewayState *st, uint8_t *out, size_t cap, size_t *out_len);
 int r3_gw_s05_build_p2_warm(R3GatewayState *st, uint8_t *out, size_t cap, size_t *out_len);

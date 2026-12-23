@@ -5,6 +5,9 @@
 volatile enum GatewayUartState g_gateway_uart_rx, g_gateway_uart_tx;
 volatile enum GatewayUartError g_gateway_uart_error;
 volatile uint32_t g_gateway_uart_fault[4];
+#if defined(LIVE52_R3_V45) && LIVE52_R3_V45
+volatile uint16_t g_gateway_uart_rx_received;
+#endif
 static uint16_t rx_length;
 
 static void stop_dma(DMA_Channel_TypeDef *channel)
@@ -99,6 +102,9 @@ int GatewayUart2_Receive(uint8_t *data, uint16_t length)
             DMA1_Channel6->CMAR = (uint32_t)(uintptr_t)data;
             DMA1_Channel6->CNDTR = length;
             rx_length = length;
+#if defined(LIVE52_R3_V45) && LIVE52_R3_V45
+            g_gateway_uart_rx_received = 0U;
+#endif
             g_gateway_uart_rx = GW_UART_ACTIVE;
             USART2->CR1 &= ~(uint32_t)USART_CR1_RXNEIE;
             DMA1_Channel6->CCR = DMA_CCR1_MINC | DMA_CCR1_PL_1 | DMA_CCR1_TEIE |
@@ -183,8 +189,24 @@ void GatewayUart2_USARTIRQ(void)
             stop_dma(DMA1_Channel6);
             USART2->CR3 &= ~(uint32_t)USART_CR3_DMAR;
             USART2->CR1 = (USART2->CR1 & ~(uint32_t)USART_CR1_IDLEIE) | USART_CR1_RXNEIE;
+#if defined(LIVE52_R3_V45) && LIVE52_R3_V45
+            g_gateway_uart_rx_received = rx_length;
+#endif
             g_gateway_uart_rx = GW_UART_DONE;
-        } else if (remaining < rx_length) { fault(GW_UART_SHORT); return; }
+        } else if (remaining < rx_length) {
+#if defined(LIVE52_R3_V45) && LIVE52_R3_V45
+            uint16_t got = (uint16_t)(rx_length - remaining);
+            if (got == 10U) {
+                stop_dma(DMA1_Channel6);
+                USART2->CR3 &= ~(uint32_t)USART_CR3_DMAR;
+                USART2->CR1 = (USART2->CR1 & ~(uint32_t)USART_CR1_IDLEIE) | USART_CR1_RXNEIE;
+                g_gateway_uart_rx_received = got;
+                g_gateway_uart_rx = GW_UART_DONE;
+            } else { fault(GW_UART_SHORT); return; }
+#else
+            fault(GW_UART_SHORT); return;
+#endif
+        }
     }
     if ((sr & USART_SR_TC) && (USART2->CR1 & USART_CR1_TCIE)) {
         USART2->CR1 &= ~(uint32_t)USART_CR1_TCIE;

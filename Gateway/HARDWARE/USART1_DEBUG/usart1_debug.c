@@ -80,6 +80,9 @@ static uint32_t last_error=~0U;
 #if GW_LIVE_REFILL_TRACE
 static unsigned refill_manual;
 #endif
+#if defined(LIVE52_R3_V45) && LIVE52_R3_V45
+static unsigned r3_manual;
+#endif
 #if !GW_ENABLE_MOTOR_SPI || !THREE_BOARD_IP570_DRIVE
 static uint32_t last_tick,last_status=~0U,last_phase=~0U,last_done=~0U;
 #endif
@@ -564,9 +567,36 @@ void USART1Debug_Poll(void)
 #if GW_LIVE_REFILL_TRACE
             if (command=='r' && !Records_ExportBusy()) { refill_manual=1U; }
 #endif
+#if defined(LIVE52_R3_V45) && LIVE52_R3_V45
+            if (command=='v' && !Records_ExportBusy()) { r3_manual=1U; }
+#if LIVE52_BENCH
+            if (command>='0' && command<='4' && !Records_ExportBusy()) {
+                g_r3_tamper_mode=(uint8_t)(command-'0');
+                r3_manual=1U;
+            }
+#endif
+#endif
         }
     }
     if (!Records_ExportBusy() && sent==length) {
+#if defined(LIVE52_R3_V45) && LIVE52_R3_V45
+        if (r3_manual) {
+            sent=length=0U; r3_manual=0U;
+            text("R3 phase="); number(g_r3_gateway.phase);
+            text(" step="); number(g_r3_gateway.step);
+            text(" err="); number(g_r3_last_error<0?(uint32_t)(-g_r3_last_error):0U);
+            text(" delivered="); number(g_r3_gateway.delivered_commands);
+            text(" warm="); number(g_r3_gateway.warm_start);
+            text(" tx="); number(g_r3_gateway.tx_bytes);
+            text(" rx="); number(g_r3_gateway.rx_bytes);
+            text(" fault_step="); number(g_r3_fault_step);
+#if LIVE52_BENCH
+            text(" tamper="); number(g_r3_tamper_mode);
+            text(" tamper_step="); number(g_r3_tamper_step);
+#endif
+            end_line();
+        } else
+#endif
 #if GW_LIVE_REFILL_TRACE
         if (refill_manual) {
             const GatewayRefillTiming *stats = &g_gateway_refill_timing;
