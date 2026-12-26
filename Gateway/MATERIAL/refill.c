@@ -67,10 +67,10 @@ int refill_fragment_sent(MaterialRefill *cache)
     return 0;
 }
 
-int refill_encode_query(MaterialRefill *cache, const uint8_t binding[32], uint8_t out[19])
+int refill_encode_query(MaterialRefill *cache, const uint8_t binding[32], uint8_t out[WIRE_P2_COMPACT_OVERHEAD])
 {
     if (cache->awaiting_credit || cache->fragment || cache->query == UINT64_MAX ||
-        wire_p2_compact_encode(out, 19U, binding, WIRE_P2_COMPACT_QUERY, cache->query + 1U, NULL, 0U) != 0) {
+        wire_p2_compact_encode(out, WIRE_P2_COMPACT_OVERHEAD, binding, WIRE_P2_COMPACT_QUERY, cache->query + 1U, NULL, 0U) != 0) {
         return -1;
     }
     ++cache->query;

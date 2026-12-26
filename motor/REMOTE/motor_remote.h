@@ -124,7 +124,136 @@
 #define MR_PROFILE MR_SENSOR_PROFILE
 #define MR_MAX_STEPS 24U
 #endif
-#if IP570_SCHEDULE_REPLAY
+#ifndef LIVE52_BENCH
+#define LIVE52_BENCH 0
+#endif
+#ifndef LIVE52_RETRY
+#define LIVE52_RETRY 0
+#endif
+#if LIVE52_SHARED_RETRY
+#if !LIVE52_GUARD
+#error Shared retry requires Guard
+#endif
+#if defined(FC_WIRELESS_20_13) && FC_WIRELESS_20_13
+#define MR_REPLAY_BEFORE_US 48000U
+#else
+#define MR_REPLAY_BEFORE_US 7500U
+#endif
+#if LIVE52_BENCH
+/* One fault per 128 rows, cycling through the four eligible directions. */
+#define MR_INJECT_ROW(i,offset) (((i)+1U)%512U==(offset))
+#endif
+#endif
+#if LIVE52_GUARD && !LIVE52_COMPACT
+#error Guard requires compact RT07 frames
+#endif
+#if LIVE52_COMPACT
+#if !LIVE52_RECEIPT || MR_MAX_STEPS != 4096U
+#error Short frames require the 4096-step RT07 receipt build
+#endif
+#if LIVE52_MG1125
+#if !LIVE52_SHARED_RETRY
+#error MG1125 requires shared retry
+#endif
+#define MR_DATA_OFFSET 3U
+#define MR_MODE_BYTE (LIVE52_BENCH ? 0xf2U : 0xf1U)
+#define MR_SHORT_TYPE 2U
+/* Long startup frames retain the MG v2 header. Type 2 only exists there. */
+#define MrFrameType(p) ((p)[2]==2U && (p)[0]=='M' && (p)[1]=='G' ? (p)[3] : (p)[2])
+uint32_t MrBoundCrc(const uint8_t *data, uint32_t length, uint64_t session);
+void MrSealFor(uint8_t *frame, uint64_t session);
+void MrPut16(uint8_t *p, uint16_t v);
+uint16_t MrGet16(const uint8_t *p);
+#else
+#define MR_DATA_OFFSET 12U
+#if LIVE52_SHARED_RETRY
+#define MR_MODE_BYTE (LIVE52_BENCH ? 0xe2U : 0xe1U)
+#elif LIVE52_GUARD
+#define MR_MODE_BYTE (LIVE52_BENCH ? 0xd2U : 0xd1U)
+#else
+#define MR_MODE_BYTE (LIVE52_BENCH ? 0xc2U : 0xc1U)
+#endif
+void MrSeal(uint8_t *frame);
+#endif
+unsigned MrFrameBytes(uint8_t type);
+#else
+#define MR_DATA_OFFSET 32U
+#define MrSeal(frame) MrPut32((frame)+60,MrCrc((frame),60))
+#endif
+#if !LIVE52_MG1125
+#define MR_SHORT_TYPE 3U
+#define MrFrameType(p) ((p)[3])
+#define MrSealFor(frame,session) MrSeal(frame)
+#endif
+#if LIVE52_RECEIPT && (!LIVE52_RETRY || LIVE52_FAST_LINKS != 7)
+#error Receipt variant requires RT07 retry
+#endif
+#if LIVE52_RETRY && (!THREE_BOARD_IP570_DRIVE || !MR_LONG_RUN || IP570_SCHEDULE_REPLAY || IP570_LOCAL_EXPERIMENT || MR_INPUT_PUBLIC)
+#error Measurement retry requires the Live52 scheduling path
+#endif
+#if LIVE52_BENCH
+#if !THREE_BOARD_IP570_DRIVE || !MR_LONG_RUN || IP570_SCHEDULE_REPLAY || IP570_LOCAL_EXPERIMENT || MR_INPUT_PUBLIC
+#error Bench requires the Live52 four-board scheduling path
+#endif
+/* Reject a mismatched live motor or gateway during the initial handshake. */
+#if LIVE52_MG1125
+#if defined(FC_WIRELESS_20_13) && FC_WIRELESS_20_13
+#ifndef FC_WIRELESS_APPLY_MS
+#define FC_WIRELESS_APPLY_MS 13
+#endif
+#if FC_WIRELESS_APPLY_MS == 10
+#define MR_WIRE_PROFILE 0x52585730UL
+#elif FC_WIRELESS_APPLY_MS == 11
+#define MR_WIRE_PROFILE 0x52585731UL
+#elif FC_WIRELESS_APPLY_MS == 12
+#define MR_WIRE_PROFILE 0x52585732UL
+#elif FC_WIRELESS_APPLY_MS == 13
+#define MR_WIRE_PROFILE 0x52585736UL
+#else
+#error Unsupported FC_WIRELESS_APPLY_MS (expected 10, 11, 12, or 13)
+#endif
+#else
+#define MR_WIRE_PROFILE 0x52584236UL
+#endif
+#elif LIVE52_SHARED_RETRY
+#define MR_WIRE_PROFILE 0x52584235UL
+#elif LIVE52_GUARD
+#define MR_WIRE_PROFILE 0x52584234UL
+#elif LIVE52_COMPACT
+#define MR_WIRE_PROFILE 0x52584233UL
+#elif LIVE52_RECEIPT
+#define MR_WIRE_PROFILE 0x52584232UL
+#else
+#define MR_WIRE_PROFILE (0x52544230UL + LIVE52_RETRY)
+#endif
+#elif LIVE52_MG1125
+#if defined(FC_WIRELESS_20_13) && FC_WIRELESS_20_13
+#ifndef FC_WIRELESS_APPLY_MS
+#define FC_WIRELESS_APPLY_MS 13
+#endif
+#if FC_WIRELESS_APPLY_MS == 11
+#define MR_WIRE_PROFILE 0x5258574AUL
+#elif FC_WIRELESS_APPLY_MS == 12
+#define MR_WIRE_PROFILE 0x5258574BUL
+#elif FC_WIRELESS_APPLY_MS == 13
+#define MR_WIRE_PROFILE 0x5258574CUL
+#else
+#error Unsupported live FC_WIRELESS_APPLY_MS (expected 11, 12, or 13)
+#endif
+#else
+#define MR_WIRE_PROFILE 0x52584D36UL
+#endif
+#elif LIVE52_SHARED_RETRY
+#define MR_WIRE_PROFILE 0x52584D35UL
+#elif LIVE52_GUARD
+#define MR_WIRE_PROFILE 0x52584D34UL
+#elif LIVE52_COMPACT
+#define MR_WIRE_PROFILE 0x52584D33UL
+#elif LIVE52_RECEIPT
+#define MR_WIRE_PROFILE 0x52584D32UL
+#elif LIVE52_RETRY
+#define MR_WIRE_PROFILE 0x52544D31UL
+#elif IP570_SCHEDULE_REPLAY
 #define MR_WIRE_PROFILE (MR_PROFILE ^ (0x80000000UL | (IP570_SCHEDULE_B << 24)))
 #include "ip570_schedule_fixture.h"
 #else
@@ -137,10 +266,33 @@
 #if THREE_BOARD_IP570_BDF2
 #include "bdf2_ip570.h"
 #endif
+#if defined(FC_WIRELESS_20_13) && FC_WIRELESS_20_13
+#if FC_WIRELESS_APPLY_MS == 10
+#define MR_COMMAND_DEADLINE_US 9000U
+#define MR_APPLY_US 10000U
+#define MR_ACK_DEADLINE_US 12000U
+#elif FC_WIRELESS_APPLY_MS == 11
+#define MR_COMMAND_DEADLINE_US 10850U
+#define MR_APPLY_US 11000U
+#define MR_ACK_DEADLINE_US 13000U
+#elif FC_WIRELESS_APPLY_MS == 12
+#define MR_COMMAND_DEADLINE_US 11500U
+#define MR_APPLY_US 12000U
+#define MR_ACK_DEADLINE_US 14000U
+#else
+#define MR_COMMAND_DEADLINE_US 12500U
+#define MR_APPLY_US 13000U
+#define MR_ACK_DEADLINE_US 15000U
+#endif
+#define MR_BOUNDARY_LATEST_US (MR_APPLY_US + 150U)
+#define MR_WIRELESS_DRAIN_US 54000U
+#define MR_WIRELESS_MAX_CONSEC_MISS 6U
+#else
 #define MR_COMMAND_DEADLINE_US 9000U
 #define MR_APPLY_US IP570_APPLY_DELAY_US
 #define MR_BOUNDARY_LATEST_US (MR_APPLY_US + 150U)
 #define MR_ACK_DEADLINE_US 12000U
+#endif
 #else
 #define MR_ACK_DEADLINE_US MR_DEADLINE_US
 #endif
@@ -208,7 +360,8 @@ int16_t MrLowSpeedTrim(MrLowSpeedState *state, int32_t position, int32_t angle, 
 #endif
 
 enum MrType { MR_HELLO=1, MR_START=2, MR_MEAS=3, MR_READ=4,
-              MR_RESULT=5, MR_VIRTUAL_APPLIED=6, MR_PREPARED=7, MR_APPLIED=8, MR_ARMED=9, MR_PREVIEW=10 };
+              MR_RESULT=5, MR_VIRTUAL_APPLIED=6, MR_PREPARED=7, MR_APPLIED=8, MR_ARMED=9, MR_PREVIEW=10, MR_RESEND_MEAS=11, MR_CONFIRM=12,
+              MR_RESEND_READ=13, MR_REPLAY=14 };
 #if IP570_B_OPENLOOP
 #define MR_B_X_Q16 1310
 #define MR_B_GUARD_X_Q16 2621

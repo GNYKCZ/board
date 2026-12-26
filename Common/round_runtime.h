@@ -5,7 +5,10 @@
 
 typedef struct {
     FieldElement matrix[SC_ROWS * SC_INNER];
-    FieldElement state[SC_STATE];
+    FieldElement state[SC_PREFIX_INPUTS];
+#if LIVE52_RECEIPT
+    uint8_t receipt_ready;
+#endif
     uint64_t step;
     uint64_t state_version;
     WireRole role;
@@ -30,6 +33,10 @@ int runtime_init(RoundRuntime *rt, WireRole role, uint64_t step,
                  const FieldElement *matrix, const FieldElement *state,
                  MaterialPool *pool, const uint8_t binding[WIRE_DIGEST_BYTES]);
 int runtime_ready_to_start(const RoundRuntime *rt);
+#if LIVE52_RECEIPT
+/* Zero pre-start voltage, then one receipt per subsequent prefix. */
+int runtime_set_receipt(RoundRuntime *rt, uint64_t step, const FieldElement *share);
+#endif
 int runtime_start(RoundRuntime *rt, uint64_t material_step, const FieldElement *u,
                   const FieldElement *v, uint8_t *tx, size_t cap, size_t *written);
 /* Owner-only precomputed local M-U, same material_step; NULL uses normal path. */

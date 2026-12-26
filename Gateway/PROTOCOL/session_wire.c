@@ -4,7 +4,9 @@
 #include "../../Common/ip570_schedule.h"
 #include <string.h>
 
-#if defined(THREE_BOARD_IP570_STATE3) && THREE_BOARD_IP570_STATE3
+#if LIVE52_COMPACT
+#define BOOT_WIRE_VERSION 9U
+#elif defined(THREE_BOARD_IP570_STATE3) && THREE_BOARD_IP570_STATE3
 #define BOOT_WIRE_VERSION (6U + IP570_SCHEDULE_REPLAY + IP570_SCHEDULE_B)
 #elif THREE_BOARD_IP570_DRIVE
 #define BOOT_WIRE_VERSION 3U
@@ -61,7 +63,7 @@ int session_wire_hello(uint8_t *out, size_t capacity, WireRole peer, const uint8
     memset(out, 0, CLIENT_UART_INPUT_BYTES);
     out[0] = GW_BOOT_HELLO;
     put64(out + 1U, first);
-    memcpy(out + WIRE_HEADER_BYTES, fingerprint, 32U);
+    memcpy(out + 9U, fingerprint, 32U);
     return client_uart_seal(out, CLIENT_UART_INPUT_BYTES);
 }
 int session_wire_ack(const uint8_t *data, size_t length, WireRole peer, const uint8_t binding[32],
@@ -76,7 +78,7 @@ int session_wire_ack(const uint8_t *data, size_t length, WireRole peer, const ui
     }
     return peer == WIRE_P1 && length == CLIENT_UART_RESULT_BYTES &&
            client_uart_check(data, length) == 0 && data[0] == GW_BOOT_ACK &&
-           matches_step(data + 1U, first) && memcmp(data + WIRE_HEADER_BYTES, fingerprint, 16U) == 0 ? 0 : -1;
+           matches_step(data + 1U, first) && memcmp(data + 9U, fingerprint, 16U) == 0 ? 0 : -1;
 }
 int session_wire_terminal(uint8_t out[BOOT_BYTES], uint64_t last, const uint8_t manifest[32],
                            unsigned passed, unsigned count, uint32_t error)

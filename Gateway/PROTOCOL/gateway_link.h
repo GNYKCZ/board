@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include "wire.h"
+enum GatewayPoll { GW_LINK_IDLE, GW_LINK_WORK, GW_LINK_URGENT };
 enum GatewayPort { GW_PORT_P1, GW_PORT_P2, GW_PORTS };
 enum GatewayIOKind { GW_IO_BIND, GW_IO_INPUT, GW_IO_PERMIT, GW_IO_RESULT,
                      GW_IO_MATERIAL, GW_IO_QUERY, GW_IO_CREDIT, GW_IO_DRIVE_CORRECTION };
@@ -18,7 +19,8 @@ typedef struct {
     uint16_t tx_length, rx_length;
 } GatewayLinkRequest;
 typedef struct {
-    int (*poll)(void *context, uint32_t now); /* 1 means another main-loop pass can progress. */
+    /* GW_LINK_URGENT requests another pass before running background work. */
+    int (*poll)(void *context, uint32_t now);
     /* Must synchronously stop DMA before this returns. */
     void (*stop)(void *context);
     void *context;

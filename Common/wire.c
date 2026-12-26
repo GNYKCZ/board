@@ -1,8 +1,16 @@
 #include "wire.h"
 #include <string.h>
+#if defined(LIVE52_ESP32_FAST) && LIVE52_ESP32_FAST && defined(ESP_PLATFORM)
+#include "esp_attr.h"
+#define WIRE_IRAM IRAM_ATTR
+#define WIRE_DRAM DRAM_ATTR
+#else
+#define WIRE_IRAM
+#define WIRE_DRAM
+#endif
 
 /* Application frame lengths follow the selected control profile. */
-static int value_count(uint8_t tag, WireRole sender, WireRole recipient)
+static WIRE_IRAM int value_count(uint8_t tag, WireRole sender, WireRole recipient)
 {
     int sender_is_peer = sender == WIRE_P1 || sender == WIRE_P2;
     int recipient_is_peer = recipient == WIRE_P1 || recipient == WIRE_P2;
@@ -20,7 +28,7 @@ static int value_count(uint8_t tag, WireRole sender, WireRole recipient)
     }
 }
 
-int wire_decode(WireFrame *out, WireRole sender, WireRole recipient,
+WIRE_IRAM int wire_decode(WireFrame *out, WireRole sender, WireRole recipient,
                 const uint8_t *data, size_t length)
 {
     WireFrame frame;
@@ -37,11 +45,15 @@ int wire_decode(WireFrame *out, WireRole sender, WireRole recipient,
     frame.body = data + WIRE_HEADER_BYTES;
     frame.step = 0U;
     for (i = 1U; i < WIRE_HEADER_BYTES; ++i) { frame.step = (frame.step << 8) | data[i]; }
+#if LIVE52_COMPACT
+    if (frame.step >= WIRE_STEP_COUNT) { return -1; }
+    frame.step += WIRE_FIRST_STEP;
+#endif
     *out = frame;
     return 0;
 }
 
-int wire_encode(uint8_t *out, size_t capacity, size_t *length, WireRole sender,
+WIRE_IRAM int wire_encode(uint8_t *out, size_t capacity, size_t *length, WireRole sender,
                 WireRole recipient, uint8_t tag, uint64_t step,
                 const FieldElement *values, size_t count)
 {
@@ -49,6 +61,10 @@ int wire_encode(uint8_t *out, size_t capacity, size_t *length, WireRole sender,
     size_t i, total;
     if (out == NULL || length == NULL || expected < 0 || count != (size_t)expected ||
         (count != 0U && values == NULL)) { return -1; }
+#if LIVE52_COMPACT
+    if (!wire_step_valid(step)) { return -1; }
+    step -= WIRE_FIRST_STEP;
+#endif
     total = WIRE_HEADER_BYTES + count * FIELD_BYTES;
     if (capacity < total) { return -1; }
     for (i = 0U; i < count; ++i) {
@@ -60,13 +76,13 @@ int wire_encode(uint8_t *out, size_t capacity, size_t *length, WireRole sender,
         step >>= 8;
     }
     for (i = 0U; i < count; ++i) {
-        (void)field_to_bytes_be(out + WIRE_HEADER_BYTES + i * FIELD_BYTES, &values[i]);
+        p255_encode(out + WIRE_HEADER_BYTES + i * FIELD_BYTES, &values[i]);
     }
     *length = total;
     return 0;
 }
 
-int wire_decode_values(const WireFrame *frame, WireRole sender, WireRole recipient,
+WIRE_IRAM int wire_decode_values(const WireFrame *frame, WireRole sender, WireRole recipient,
                        FieldElement *values, size_t count)
 {
     int expected;
@@ -76,7 +92,24 @@ int wire_decode_values(const WireFrame *frame, WireRole sender, WireRole recipie
     expected = value_count(frame->tag, sender, recipient);
     if (expected < 0 || count != (size_t)expected || frame->body_length != count * FIELD_BYTES ||
         (count != 0U && (values == NULL || frame->body == NULL))) { return -1; }
+#if LIVE52_COMPACT
+    if (count == 1U) {
+        if (field_from_bytes_be(&checked, frame->body) != FIELD_OK) { return -1; }
+        values[0] = checked;
+        return 0;
+    }
+#endif
     /* 全部合法后才写调用方的份额数组。源缓存与目标数组不得重叠。 */
+#if defined(LIVE52_ESP32_FAST) && LIVE52_ESP32_FAST
+    if (count <= SC_PREFIX_WORDS) {
+        FieldElement tmp[SC_PREFIX_WORDS];
+        for (i = 0U; i < count; ++i) {
+            if (field_from_bytes_be(&tmp[i], frame->body + i * FIELD_BYTES) != FIELD_OK) { return -1; }
+        }
+        memcpy(values, tmp, count * sizeof(FieldElement));
+        return 0;
+    }
+#endif
     for (i = 0U; i < count; ++i) {
         if (field_from_bytes_be(&checked, frame->body + i * FIELD_BYTES) != FIELD_OK) { return -1; }
     }
@@ -89,11 +122,11 @@ int wire_decode_values(const WireFrame *frame, WireRole sender, WireRole recipie
 enum { P2_RESULT_TAG = 0x26, P2_RESULT_TOKEN = 16, P2_RESULT_STEP = 17,
        P2_RESULT_STATUS = 25, P2_RESULT_VALUE = 26, P2_RESULT_CRC = 26 + FIELD_BYTES };
 
-uint16_t wire_crc16_ccitt_false(const uint8_t *data, size_t length)
+WIRE_IRAM uint16_t wire_crc16_ccitt_false(const uint8_t *data, size_t length)
 {
     uint16_t crc = 0xffffU;
     size_t i;
-    static const uint16_t table[256]={
+    static const WIRE_DRAM uint16_t table[256]={
         0x0000U,0x1021U,0x2042U,0x3063U,0x4084U,0x50a5U,0x60c6U,0x70e7U,
         0x8108U,0x9129U,0xa14aU,0xb16bU,0xc18cU,0xd1adU,0xe1ceU,0xf1efU,
         0x1231U,0x0210U,0x3273U,0x2252U,0x52b5U,0x4294U,0x72f7U,0x62d6U,
@@ -176,15 +209,24 @@ int wire_p2_result_decode(FieldElement *out, const uint8_t *data, size_t length,
     return field_from_bytes_be(out, data + P2_RESULT_VALUE) == FIELD_OK ? 1 : -1;
 }
 
-enum { COMPACT_TOKEN_BYTES = 8, COMPACT_STEP = 9, COMPACT_HEADER = 17 };
+enum { COMPACT_TOKEN_BYTES = 8, COMPACT_STEP = 9, COMPACT_HEADER = COMPACT_STEP + WIRE_STEP_BYTES };
 
-int wire_p2_compact_encode(uint8_t *out, size_t capacity, const uint8_t binding[32],
+WIRE_IRAM int wire_p2_compact_encode(uint8_t *out, size_t capacity, const uint8_t binding[32],
                            uint8_t tag, uint64_t number, const uint8_t *body, size_t length)
 {
     size_t i;
     uint16_t crc;
     if (out == NULL || binding == NULL || length > WIRE_P2_COMPACT_MAX_BYTES - WIRE_P2_COMPACT_OVERHEAD ||
         capacity < length + WIRE_P2_COMPACT_OVERHEAD || (length != 0U && body == NULL)) { return -1; }
+#if LIVE52_COMPACT
+    /* Query IDs count requests independently of the control step. */
+    if (tag == WIRE_P2_COMPACT_QUERY || tag == WIRE_P2_COMPACT_STATUS) {
+        if (!number || number > UINT16_MAX) { return -1; }
+    } else {
+        if (!wire_step_valid(number)) { return -1; }
+        number -= WIRE_FIRST_STEP;
+    }
+#endif
     out[0] = tag;
     memcpy(out + 1U, binding, COMPACT_TOKEN_BYTES);
     for (i = COMPACT_HEADER; i > COMPACT_STEP; --i) {
@@ -198,7 +240,7 @@ int wire_p2_compact_encode(uint8_t *out, size_t capacity, const uint8_t binding[
     return 0;
 }
 
-int wire_p2_compact_decode(WireFrame *out, const uint8_t *data, size_t length,
+WIRE_IRAM int wire_p2_compact_decode(WireFrame *out, const uint8_t *data, size_t length,
                            const uint8_t binding[32])
 {
     WireFrame frame;
@@ -213,13 +255,21 @@ int wire_p2_compact_decode(WireFrame *out, const uint8_t *data, size_t length,
     frame.tag = data[0];
     frame.step = 0U;
     for (i = COMPACT_STEP; i < COMPACT_HEADER; ++i) { frame.step = (frame.step << 8) | data[i]; }
+#if LIVE52_COMPACT
+    if (frame.tag == WIRE_P2_COMPACT_QUERY || frame.tag == WIRE_P2_COMPACT_STATUS) {
+        if (!frame.step) { return -1; }
+    } else {
+        if (frame.step >= WIRE_STEP_COUNT) { return -1; }
+        frame.step += WIRE_FIRST_STEP;
+    }
+#endif
     frame.body = data + COMPACT_HEADER;
     frame.body_length = length - WIRE_P2_COMPACT_OVERHEAD;
     *out = frame;
     return 0;
 }
 
-int wire_p2_compact_result_encode(uint8_t *out, size_t capacity, const uint8_t binding[32],
+WIRE_IRAM int wire_p2_compact_result_encode(uint8_t *out, size_t capacity, const uint8_t binding[32],
                                   uint64_t step, const FieldElement *value)
 {
     uint8_t body[FIELD_BYTES] = {0U};
@@ -232,7 +282,7 @@ int wire_p2_compact_result_encode(uint8_t *out, size_t capacity, const uint8_t b
     return wire_p2_compact_encode(out, capacity, binding, tag, step, body, sizeof(body));
 }
 
-int wire_p2_compact_result_decode(FieldElement *out, const uint8_t *data, size_t length,
+WIRE_IRAM int wire_p2_compact_result_decode(FieldElement *out, const uint8_t *data, size_t length,
                                   const uint8_t binding[32], uint64_t step)
 {
     static const uint8_t zero[FIELD_BYTES] = {0U};

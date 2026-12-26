@@ -77,18 +77,31 @@
 #if !THREE_BOARD_IP570_DRIVE
 #error The three-state layout requires the IP570 drive controller
 #endif
+#if LIVE52_RECEIPT
+#if THREE_BOARD_IP570_VENDOR_MATCH != 8
+#error Receipt prefix requires the Live52 controller
+#endif
+#define SC_STATE 2U
+#define SC_PREFIX_INPUTS 3U  /* Two persistent states and one applied voltage. */
+#define SC_DRIVE_WORDS 1U
+#else
 #define SC_STATE 3U
+#endif
 #else
 #define SC_STATE 4U
 #endif
 #define SC_DRIVE_NO_CORRECTION (THREE_BOARD_IP570_STATE3 && \
     THREE_BOARD_IP570_VENDOR_MATCH >= 6 && THREE_BOARD_IP570_VENDOR_MATCH <= 7)
 #include "ip570_schedule.h"
+#ifndef SC_PREFIX_INPUTS
+#define SC_PREFIX_INPUTS SC_STATE
+#define SC_DRIVE_WORDS SC_STATE
+#endif
 #define SC_ROWS (SC_STATE + 1U)
 #define SC_INPUT 2U
-#define SC_INNER (SC_STATE + SC_INPUT)
+#define SC_INNER (SC_PREFIX_INPUTS + SC_INPUT)
 #define SC_MATRIX_WORDS (SC_ROWS * SC_INNER)
-#define SC_PREFIX_WORDS (SC_MATRIX_WORDS + SC_STATE)
+#define SC_PREFIX_WORDS (SC_MATRIX_WORDS + SC_PREFIX_INPUTS)
 #define SC_UV_WORDS (SC_MATRIX_WORDS + SC_INNER)
 #define SC_CORRECTION_WORDS (SC_ROWS + 2U * SC_STATE)
 #define SC_P1_WORDS (SC_UV_WORDS + SC_CORRECTION_WORDS)

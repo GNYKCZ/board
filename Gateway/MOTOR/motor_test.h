@@ -88,6 +88,13 @@ typedef struct {
     uint16_t init_ticks[5], init_attempts[4];
 } MotorTiming;
 extern MotorTiming g_motor_timing, g_motor_first_failure;
+typedef struct {
+    uint32_t commands, gaps, max_command_us, max_prepare_us, min_gap_us;
+    uint32_t command_row, prepare_row, gap_row, missing;
+    uint32_t rejected_row, rejected_fields, rejected_type;
+    uint32_t retry_count, last_retry_row;
+} MotorBudget;
+extern MotorBudget g_motor_budget;
 extern const char *g_motor_startup_retry;
 #endif
 int MotorTest_Init(uint32_t now);

@@ -52,7 +52,11 @@ static int64_t sent_voltage_q32;
 #elif THREE_BOARD_IP570_S0
 #include "three_session_ip570_drive3_s0.inc"
 #elif THREE_BOARD_IP570_VENDOR_MATCH == 8
+#if LIVE52_RECEIPT
+#include "../../Build/receipt/gateway.inc"
+#else
 #include "three_session_ip570_drive3_m_netdrive_qx26480.inc"
+#endif
 #elif THREE_BOARD_IP570_VENDOR_MATCH == 7
 #include "three_session_ip570_drive3_m_netdrive_qx22500.inc"
 #elif THREE_BOARD_IP570_VENDOR_MATCH == 6
@@ -96,10 +100,15 @@ static uint16_t sample_tick;
 
 volatile MotorTestDiagnostics g_motor_test;
 enum { WAIT_HELLO, WAIT_FIRST, WAIT_OUTPUT, WAIT_READ, WAIT_ACK,
-       WAIT_NEXT, TERMINAL, DONE, FAILED, WAIT_PREPARATION
+       WAIT_NEXT, TERMINAL, DONE, FAILED, WAIT_PREPARATION, WAIT_RETRY_READ, WAIT_RETRY_MEAS,
+       WAIT_REPLAY, WAIT_REREAD
 };
 static unsigned hello_seen, start_requested, committed, row, m_confirmed, ready_reported;
 static uint32_t phase_started, last_hello, retry_at, start_at;
+#if defined(FC_WIRELESS_20_13) && FC_WIRELESS_20_13
+volatile uint32_t g_wl_misses;
+volatile uint16_t g_wl_hist[10]; /* <3,3-5,5-7,7-9,9-10.5,10.5-11.5,11.5-12.5,12.5-15,15-20,>=20 ms */
+#endif
 #if GW_E3_DISTURBANCE
 #if !(THREE_BOARD_IP570_DRIVE && GW_STATE3_DISPLAY_TRACE && THREE_BOARD_IP570_VENDOR_MATCH == 8) || \
     IP570_EXPERIMENT_C || IP570_SCHEDULE_REPLAY || !GW_LIVE_REFILL_TRACE
@@ -119,7 +128,7 @@ void MotorTest_DisturbanceArm(void)
     }
 }
 #endif
-#if IP570_SCHEDULE_REPLAY
+#if IP570_SCHEDULE_REPLAY || (defined(FC_WIRELESS_20_13) && FC_WIRELESS_20_13)
 static int32_t held_measurement[SC_INPUT];
 #endif
 static uint64_t m_boot, generation;
@@ -130,6 +139,7 @@ static uint32_t preview_sequence,initial_sequence;
 static uint32_t preview_at;
 static int32_t preview_state[4];
 MotorTiming g_motor_timing, g_motor_first_failure;
+MotorBudget g_motor_budget;
 const char *g_motor_startup_retry="none";
 static void save_failed_timing(unsigned reason)
 {
@@ -195,6 +205,9 @@ static int fail(unsigned reason)
 #if THREE_BOARD_IP570_DRIVE
         save_failed_timing(reason);
 #endif
+#if LIVE52_GUARD
+        GmFreeze(reason,g_motor_test.phase,row+1U);
+#endif
         g_motor_test.error=reason; g_motor_test.last_error=reason;
         retry_needed=1;
         g_motor_test.phase=FAILED;
@@ -225,12 +238,68 @@ int MotorTest_Init(uint32_t now)
     (void)GmInit();
     return restart(now);
 }
+#if LIVE52_SHARED_RETRY
+/* The READY slot after READ carries either a grant or a retry notice.
+ * Preserve response, the original sealed RESULT, until a valid READ. */
+static int request_read_retry(void)
+{
+    uint8_t notice[MR_FRAME_BYTES];
+    MrFrameProfile(notice,MR_RESEND_READ,g_motor_test.session,row,g_motor_test.profile);
+    MrSealFor(notice,g_motor_test.session);
+    if (GmReply(notice,1)!=0) { return fail(420U); }
+    ++g_motor_budget.retry_count;
+    g_motor_budget.last_retry_row=row+1U;
+    g_motor_test.phase=WAIT_REPLAY;
+    return 0;
+}
+
+/* M has drained the grant/notice slot. An explicit, CRC-checked request
+ * reopens only the cached result exchange, never the controller round. */
+static int replay_result(const uint8_t *f,uint32_t now)
+{
+    uint64_t reason=MrGet64(f+MR_DATA_OFFSET);
+    int prepared=(g_motor_test.phase==WAIT_ACK);
+#if defined(FC_WIRELESS_20_13) && FC_WIRELESS_20_13
+    if (now-phase_started>=52U) { return fail(427U); }
+#else
+    if (now-phase_started>=9U) { return fail(427U); }
+#endif
+    if (prepared) {
+        if ((reason!=MR_RESULT && reason!=MR_CONFIRM) ||
+            g_motor_budget.last_retry_row==row+1U) { return fail(412U); }
+        if (!MrValidProfile(response,MR_CONFIRM,g_motor_test.session,row,g_motor_test.profile)) {
+            return fail(420U);
+        }
+        g_motor_budget.rejected_row=row+1U;
+        g_motor_budget.rejected_type=(uint32_t)reason;
+        g_motor_budget.rejected_fields=16U;
+        ++g_motor_budget.retry_count;
+        g_motor_budget.last_retry_row=row+1U;
+        response[MR_SHORT_TYPE]=MR_RESULT;
+        MrSealFor(response,g_motor_test.session);
+    } else {
+        if (g_motor_test.phase!=WAIT_REPLAY || reason!=MR_READ ||
+            g_motor_budget.last_retry_row!=row+1U) { return fail(412U); }
+        if (!MrValidProfile(response,MR_RESULT,g_motor_test.session,row,g_motor_test.profile)) {
+            return fail(420U);
+        }
+    }
+    if (GmReply(response,1)!=0) { return fail(420U); }
+    g_motor_test.phase=prepared?WAIT_REREAD:WAIT_READ;
+    return 0;
+}
+#endif
 static int receive(const uint8_t f[64],uint32_t now)
 {
-    uint8_t type=f[3];
+    uint8_t type=MrFrameType(f);
     int32_t y[2];
+#if !LIVE52_COMPACT
     uint32_t profile=MrGet32(f+24);
+#endif
     if (type==MR_HELLO) {
+#if LIVE52_COMPACT
+        uint32_t profile=MrGet32(f+24);
+#endif
         uint64_t boot=MrGet64(f+32), acknowledged=MrGet64(f+48);
         if ((!public_profile(profile) && (MR_LONG_RUN || profile!=MR_SENSOR_PROFILE)) || !boot ||
             !MrValidProfile(f,MR_HELLO,0,0,profile)) { return 0; }
@@ -268,7 +337,7 @@ static int receive(const uint8_t f[64],uint32_t now)
                 && c_can_start(now)
 #endif
                 ?MR_ARMED:MR_PREPARED);
-            MrPut32(response+60,MrCrc(response,60));
+            MrSealFor(response,g_motor_test.session);
             if (GmReply(response,0)!=0) { return 0; }
         }
         return 0;
@@ -305,11 +374,89 @@ static int receive(const uint8_t f[64],uint32_t now)
     }
 #endif
     if (!hello_seen || !MrValidProfile(f,type,g_motor_test.session,row,g_motor_test.profile)) {
+#if THREE_BOARD_IP570_DRIVE
+        if (committed) {
+            /* Capture metadata only. Reject the frame exactly as before.
+             * Bit 0 header, 1 session, 2 step, 3 profile/version, 4 CRC. */
+            uint8_t expected[MR_FRAME_BYTES];
+            MrFrameProfile(expected,type,g_motor_test.session,row,g_motor_test.profile);
+            g_motor_budget.rejected_row=row+1U;
+            g_motor_budget.rejected_type=type;
+#if LIVE52_COMPACT
+            if (MrFrameBytes(type)!=MR_FRAME_BYTES) {
+                unsigned n=MrFrameBytes(type)-4U;
+#if LIVE52_MG1125
+                /* A stale session or mode also fails the bound CRC. */
+                g_motor_budget.rejected_fields=
+                    (f[2]!=expected[2]?1U:0U) |
+                    (MrGet16(f)!=row?4U:0U) |
+                    (MrGet32(f+n)!=MrBoundCrc(f,n,g_motor_test.session)?16U:0U);
+#else
+                g_motor_budget.rejected_fields=
+                    (memcmp(f+2,expected+2,2)!=0?1U:0U) |
+                    (memcmp(f+4,expected+4,8)!=0?2U:0U) |
+                    (memcmp(f,expected,2)!=0?4U:0U) |
+                    (MrGet32(f+n)!=MrCrc(f,n)?16U:0U);
+#endif
+            } else
+#endif
+            g_motor_budget.rejected_fields=
+                (memcmp(f,expected,8)!=0?1U:0U) |
+                (memcmp(f+8,expected+8,8)!=0?2U:0U) |
+                (memcmp(f+16,expected+16,8)!=0?4U:0U) |
+                (memcmp(f+24,expected+24,8)!=0?8U:0U) |
+                (MrGet32(f+60)!=MrCrc(f,60)?16U:0U);
+#if LIVE52_RETRY
+#if LIVE52_SHARED_RETRY
+            /* M enforces 7500 us on its own sample timer before sending
+             * MR_REPLAY. This coarse G bound includes transfer and tick skew. */
+            if (hello_seen && type==MR_READ && g_motor_test.phase==WAIT_READ &&
+                g_motor_budget.rejected_fields==16U &&
+#if defined(FC_WIRELESS_20_13) && FC_WIRELESS_20_13
+                g_motor_budget.last_retry_row!=row+1U && now-phase_started<52U) {
+#else
+                g_motor_budget.last_retry_row!=row+1U && now-phase_started<9U) {
+#endif
+                return request_read_retry();
+            }
+#endif
+            /* Never consume a rejected measurement. Only ask for another
+             * copy before submission and only once per committed round. */
+            if (type==MR_MEAS && g_motor_test.phase==WAIT_NEXT &&
+                g_motor_budget.rejected_fields==16U &&
+                g_motor_budget.last_retry_row!=row+1U) {
+                make_reply(MR_RESEND_MEAS);
+                MrSealFor(response,g_motor_test.session);
+                if (GmReply(response,1)!=0) { return fail(420U); }
+                ++g_motor_budget.retry_count;
+                g_motor_budget.last_retry_row=row+1U;
+                g_motor_test.phase=WAIT_RETRY_READ;
+                phase_started=now;
+                return 0;
+            }
+#endif
+        }
+#endif
         return committed?fail(404U):0;
     }
+#if LIVE52_RETRY
+#if LIVE52_SHARED_RETRY
+    if (type==MR_REPLAY) { return replay_result(f,now); }
+    if (type==MR_READ && MrGet64(f+MR_DATA_OFFSET)!=0) { return fail(412U); }
+#endif
+    if (g_motor_test.phase==WAIT_RETRY_READ) {
+        if (type!=MR_READ) { return fail(412U); }
+        g_motor_test.phase=WAIT_RETRY_MEAS;
+        return 0;
+    }
+    if (g_motor_test.phase==WAIT_RETRY_MEAS) {
+        if (type!=MR_MEAS) { return fail(412U); }
+        g_motor_test.phase=WAIT_NEXT;
+    }
+#endif
     if (type==MR_MEAS &&
         (g_motor_test.phase==WAIT_FIRST || g_motor_test.phase==WAIT_NEXT)) {
-        y[0]=(int32_t)MrGet32(f+32); y[1]=(int32_t)MrGet32(f+36);
+        y[0]=(int32_t)MrGet32(f+MR_DATA_OFFSET); y[1]=(int32_t)MrGet32(f+MR_DATA_OFFSET+4);
         unsigned slot=row%MR_RECORD_STEPS;
 #if IP570_SCHEDULE_REPLAY
         int32_t position, angle;
@@ -336,8 +483,25 @@ static int receive(const uint8_t f[64],uint32_t now)
         g_motor_test.trace[slot].g_measurement=Timebase_Microseconds();
 #endif
 #if THREE_BOARD_IP570_DRIVE
-        if (MrGet32(f+40)>UINT16_MAX) { return fail(405U); }
-        sample_tick=(uint16_t)MrGet32(f+40);
+#if LIVE52_MG1125
+        sample_tick=MrGet16(f+MR_DATA_OFFSET+8);
+#else
+        if (MrGet32(f+MR_DATA_OFFSET+8)>UINT16_MAX) { return fail(405U); }
+        sample_tick=(uint16_t)MrGet32(f+MR_DATA_OFFSET+8);
+#endif
+        /* Compare G timestamps only. This is the gap to receipt of the next
+         * validated measurement, including its transfer, not M sample slack. */
+        if (row && public_profile(g_motor_test.profile)) {
+            if ((g_motor_timing.flags&MOTOR_TIMING_READY) && g_motor_timing.ack_row==row &&
+                now-g_motor_timing.ready_ms<64U) {
+                unsigned gap=(uint16_t)(Timebase_Microseconds()-g_motor_timing.ready_tick);
+                if (!g_motor_budget.gaps || gap<g_motor_budget.min_gap_us) {
+                    g_motor_budget.min_gap_us=gap;
+                    g_motor_budget.gap_row=row;
+                }
+                ++g_motor_budget.gaps;
+            } else { ++g_motor_budget.missing; }
+        }
 #if !THREE_BOARD_IP570_STATE3
         {
             unsigned i;
@@ -350,17 +514,27 @@ static int receive(const uint8_t f[64],uint32_t now)
 #endif
         g_motor_test.published_ms[slot]=g_motor_test.ready_ms[slot]=0U;
         g_motor_test.u[slot]=0;
-        phase_started=now;
+#if LIVE52_RETRY
+        if (g_motor_budget.last_retry_row!=row+1U)
+#endif
+        { phase_started=now; }
         if (public_profile(g_motor_test.profile)) {
             if (row>=THREE_RUN_STEPS ||
 #if !THREE_BOARD_IP570_SHADOW
                 y[0]!=three_y[slot][0] || y[1]!=three_y[slot][1] ||
 #endif
+#if defined(FC_WIRELESS_20_13) && FC_WIRELESS_20_13
+                (Gateway_State()!=GW_FLOW_READY &&
+                 !(committed && Gateway_State()==GW_FLOW_MAINTENANCE))) {
+                return fail(405U);
+            }
+#else
                 (Gateway_State()!=GW_FLOW_READY &&
                  !(IP570_SCHEDULE_REPLAY && committed && Gateway_State()==GW_FLOW_MAINTENANCE))) {
                 return fail(405U);
             }
-#if IP570_SCHEDULE_REPLAY
+#endif
+#if IP570_SCHEDULE_REPLAY || (defined(FC_WIRELESS_20_13) && FC_WIRELESS_20_13)
             if (Gateway_State()==GW_FLOW_MAINTENANCE) {
                 /* One validated input can arrive while the previous round's
                  * correction or material credit is still in flight. */
@@ -374,15 +548,40 @@ static int receive(const uint8_t f[64],uint32_t now)
             g_motor_test.phase=WAIT_OUTPUT;
         } else {
             /* Acquisition-only profile. No CTMS force is represented as volts. */
-            make_reply(MR_RESULT); MrPut64(response+32,0);
-            MrPut32(response+60,MrCrc(response,60));
+            make_reply(MR_RESULT); MrPut64(response+MR_DATA_OFFSET,0);
+            MrSealFor(response,g_motor_test.session);
             g_motor_test.published_ms[slot]=now;
             if (GmReply(response,1)!=0) { return fail(407U); }
             g_motor_test.phase=WAIT_READ;
         }
         committed=1;
+#if LIVE52_SHARED_RETRY
+    } else if (type==MR_READ && (g_motor_test.phase==WAIT_READ || g_motor_test.phase==WAIT_REREAD)) {
+#else
     } else if (type==MR_READ && g_motor_test.phase==WAIT_READ) {
+#endif
+#if !LIVE52_GUARD
         g_motor_test.phase=WAIT_ACK;
+#endif
+#if THREE_BOARD_IP570_STATE3 && !SC_DRIVE_NO_CORRECTION
+        if (public_profile(g_motor_test.profile) &&
+#if LIVE52_SHARED_RETRY
+            g_motor_test.phase!=WAIT_REREAD &&
+#endif
+            Gateway_PrepareDriveMasks(three_first+row,GatewayLinks_BootEpoch(),now)!=0) {
+            return fail(409U);
+        }
+#endif
+#if LIVE52_GUARD
+        /* Grant only the exact result previously advertised for this row. */
+        if (!MrValidProfile(response,MR_RESULT,g_motor_test.session,row,g_motor_test.profile)) {
+            return fail(420U);
+        }
+        response[MR_SHORT_TYPE]=MR_CONFIRM;
+        MrSealFor(response,g_motor_test.session);
+        if (GmReply(response,1)!=0) { return fail(420U); }
+        g_motor_test.phase=WAIT_ACK;
+#endif
     } else if (type==(THREE_BOARD_IP570_DRIVE && !IP570_SCHEDULE_REPLAY?MR_APPLIED:MR_VIRTUAL_APPLIED) && g_motor_test.phase==WAIT_ACK) {
         unsigned slot=row%MR_RECORD_STEPS;
 #if IP570_EXPERIMENT_C
@@ -395,29 +594,50 @@ static int receive(const uint8_t f[64],uint32_t now)
 #else
         int64_t sent=g_motor_test.u[slot];
 #endif
-        if ((int64_t)MrGet64(f+32)!=sent) { return fail(408U); }
+        if ((int64_t)MrGet64(f+MR_DATA_OFFSET)!=sent) { return fail(408U); }
 #if THREE_BOARD_IP570_DRIVE
         {
-            int32_t pwm=(int32_t)MrGet32(f+44);
-            uint32_t supply=MrGet32(f+48);
+#if LIVE52_MG1125
+            int32_t pwm=(int32_t)MrGet32(f+MR_DATA_OFFSET+10);
+            uint32_t supply=MrGet32(f+MR_DATA_OFFSET+14);
+#else
+            int32_t pwm=(int32_t)MrGet32(f+MR_DATA_OFFSET+12);
+            uint32_t supply=MrGet32(f+MR_DATA_OFFSET+16);
+#endif
 #if !GW_STATE3_DISPLAY_TRACE || (THREE_BOARD_IP570_VENDOR_MATCH < 3 || THREE_BOARD_IP570_VENDOR_MATCH == 8)
             int64_t applied_q32;
 #endif
-#if (THREE_BOARD_IP570_VENDOR_MATCH < 3 || THREE_BOARD_IP570_VENDOR_MATCH == 8)
+#if LIVE52_RECEIPT
+            int32_t applied_q16;
+#elif (THREE_BOARD_IP570_VENDOR_MATCH < 3 || THREE_BOARD_IP570_VENDOR_MATCH == 8)
             int64_t difference_q32;
             int32_t delta_q16, applied_q16, r_delta_q16;
 #endif
-            uint32_t boundary=MrGet32(f+40), result=MrGet32(f+52);
+#if LIVE52_MG1125
+            uint32_t boundary=MrGet16(f+MR_DATA_OFFSET+8), result=MrGet16(f+MR_DATA_OFFSET+18);
+#else
+            uint32_t boundary=MrGet32(f+MR_DATA_OFFSET+8), result=MrGet32(f+MR_DATA_OFFSET+20);
+#endif
             unsigned apply_age=(uint16_t)(boundary-sample_tick);
             unsigned command_age=(uint16_t)(result-sample_tick);
+#if defined(FC_WIRELESS_20_13) && FC_WIRELESS_20_13
+            int wl_missed=(command_age>=MR_COMMAND_DEADLINE_US);
+#endif
             g_motor_timing.ack_tick=Timebase_Microseconds();
             g_motor_timing.ack_ms=now;
             g_motor_timing.ack_row=row+1U;
             g_motor_timing.ready_ms=g_motor_timing.ready_tick=0U;
             g_motor_timing.flags=(g_motor_timing.flags&~MOTOR_TIMING_READY)|MOTOR_TIMING_ACK;
+#if defined(FC_WIRELESS_20_13) && FC_WIRELESS_20_13
+            if (boundary>UINT16_MAX || result>UINT16_MAX ||
+                apply_age<MR_APPLY_US || apply_age>MR_BOUNDARY_LATEST_US ||
+                (wl_missed && (command_age>=MR_WIRELESS_DRAIN_US || pwm!=0))) { return fail(408U); }
+            if (wl_missed) { ++g_wl_misses; }
+#else
             if (boundary>UINT16_MAX || result>UINT16_MAX ||
                 apply_age<MR_APPLY_US || apply_age>MR_BOUNDARY_LATEST_US ||
                 command_age>=MR_COMMAND_DEADLINE_US) { return fail(408U); }
+#endif
             if (supply<7000U || supply>14000U) { return fail(408U); }
 #if MR_LOW_SPEED_COMP
             sent+=(int64_t)low_speed_trim_q14*MR_TRIM_Q32_SCALE;
@@ -425,15 +645,29 @@ static int receive(const uint8_t f[64],uint32_t now)
 #if IP570_SCHEDULE_REPLAY
             if (pwm!=IP570_FIXTURE_PWM(row) || supply!=IP570_FIXTURE_SUPPLY_MV) { return fail(408U); }
 #elif defined(MR_MOTION_FF_LIMIT_MV)
+#if defined(FC_WIRELESS_20_13) && FC_WIRELESS_20_13
+            if (!wl_missed && (pwm < MrDrivePwm(sent-MR_MOTION_FF_LIMIT_Q32,supply) ||
+                pwm > MrDrivePwm(sent+MR_MOTION_FF_LIMIT_Q32,supply))) { return fail(408U); }
+#else
             if (pwm < MrDrivePwm(sent-MR_MOTION_FF_LIMIT_Q32,supply) ||
                 pwm > MrDrivePwm(sent+MR_MOTION_FF_LIMIT_Q32,supply)) { return fail(408U); }
+#endif
+#else
+#if defined(FC_WIRELESS_20_13) && FC_WIRELESS_20_13
+            if (!wl_missed && pwm!=MrDrivePwm(sent,supply)) { return fail(408U); }
 #else
             if (pwm!=MrDrivePwm(sent,supply)) { return fail(408U); }
+#endif
 #endif
 #if !GW_STATE3_DISPLAY_TRACE || (THREE_BOARD_IP570_VENDOR_MATCH < 3 || THREE_BOARD_IP570_VENDOR_MATCH == 8)
             applied_q32=(int64_t)pwm*supply*INT64_C(4294967296)/7200000;
 #endif
-#if THREE_BOARD_IP570_VENDOR_MATCH >= 3 && THREE_BOARD_IP570_VENDOR_MATCH != 8
+#if LIVE52_RECEIPT
+            applied_q16=(int32_t)((applied_q32+(applied_q32<0?-32768:32768))/65536);
+            if (Gateway_ConfirmVoltage(three_first+row,GatewayLinks_BootEpoch(),applied_q16,now)!=0) {
+                return fail(409U);
+            }
+#elif THREE_BOARD_IP570_VENDOR_MATCH >= 3 && THREE_BOARD_IP570_VENDOR_MATCH != 8
             /* Complete the same maintenance exchange with a zero state delta. */
             if (Gateway_ConfirmDriveApplied(three_first+row,GatewayLinks_BootEpoch(),0,0,now)!=0) {
                 return fail(409U);
@@ -476,6 +710,21 @@ static int receive(const uint8_t f[64],uint32_t now)
 #endif
             Records_TraceDriveActuator(pwm,supply);
             Records_TraceDriveTiming(sample_tick,(uint16_t)result,(uint16_t)boundary);
+            if (!g_motor_budget.commands || command_age>g_motor_budget.max_command_us) {
+                g_motor_budget.max_command_us=command_age;
+                g_motor_budget.command_row=row+1U;
+            }
+            ++g_motor_budget.commands;
+#if defined(FC_WIRELESS_20_13) && FC_WIRELESS_20_13
+            {
+                unsigned b = (command_age < 3000U) ? 0U : (command_age < 5000U) ? 1U :
+                             (command_age < 7000U) ? 2U : (command_age < 9000U) ? 3U :
+                             (command_age < 10500U) ? 4U : (command_age < 11500U) ? 5U :
+                             (command_age < 12500U) ? 6U : (command_age < 15000U) ? 7U :
+                             (command_age < 20000U) ? 8U : 9U;
+                ++g_wl_hist[b];
+            }
+#endif
 #if !THREE_BOARD_IP570_STATE3
             g_motor_test.trace[slot].pwm=(int16_t)pwm;
             g_motor_test.trace[slot].supply_mv=(uint16_t)supply;
@@ -589,7 +838,7 @@ int MotorTest_Start(uint32_t now)
 #if THREE_BOARD_IP570_DRIVE
     {
         WireSeedStream seed;
-        uint8_t shares[INIT_STATE_BYTES]={0}; /* The startup wire frame still reserves four slots. */
+        uint8_t shares[INIT_STATE_BYTES]={0};
         unsigned i;
         uint64_t nonce=g_motor_test.session|UINT64_C(0x8000000000000000);
         if (!preview_sequence || now-preview_at>=20U || (g_motor_test.session>>63)) { return -1; }
@@ -610,6 +859,11 @@ int MotorTest_Start(uint32_t now)
         if (ThreeBoardTest_SetInitialState(preview_state)!=0) { return fail(426U); }
 #endif
         initial_sequence=preview_sequence; g_motor_test.initial_preview=initial_sequence;
+        memset(&g_motor_budget,0,sizeof(g_motor_budget));
+#if defined(FC_WIRELESS_20_13) && FC_WIRELESS_20_13
+        g_wl_misses=0U;
+        memset((void *)g_wl_hist,0,sizeof(g_wl_hist));
+#endif
     }
 #endif
     if (ThreeBoardTest_Start(now)!=0) { return -1; }
@@ -661,18 +915,46 @@ int MotorTest_Poll(uint32_t now)
 #if THREE_BOARD_IP570_DRIVE
     /* These coarse G watchdogs include one tick of margin. M enforces the
      * actual deadlines on its own sample clock and reports its timestamps. */
+#if defined(FC_WIRELESS_20_13) && FC_WIRELESS_20_13
+    if (now-phase_started>=55U) {
+#else
     if (now-phase_started>=MR_COMMAND_DEADLINE_US/1000U+1U) {
+#endif
         if (g_motor_test.phase==WAIT_OUTPUT || g_motor_test.phase==WAIT_PREPARATION) {
             return fail(421U);
         }
-        if (g_motor_test.phase==WAIT_READ) { return fail(427U); }
+        if (g_motor_test.phase==WAIT_READ || g_motor_test.phase==WAIT_RETRY_READ ||
+#if LIVE52_SHARED_RETRY
+            g_motor_test.phase==WAIT_REPLAY || g_motor_test.phase==WAIT_REREAD ||
+#endif
+            g_motor_test.phase==WAIT_RETRY_MEAS) { return fail(427U); }
     }
+#if defined(FC_WIRELESS_20_13) && FC_WIRELESS_20_13
+    if (g_motor_test.phase==WAIT_ACK && now-phase_started>=55U) {
+#else
     if (g_motor_test.phase==WAIT_ACK && now-phase_started>=MR_ACK_DEADLINE_US/1000U+1U) {
+#endif
         return fail(428U);
     }
 #endif
     while ((status=GmTake(f))==1) {
         work=1;
+#if LIVE52_BENCH && LIVE52_RETRY
+#if LIVE52_SHARED_RETRY
+        if (committed && g_motor_budget.last_retry_row!=row+1U &&
+            ((g_motor_test.phase==WAIT_NEXT && MrFrameType(f)==MR_MEAS && MR_INJECT_ROW(row,128U)) ||
+             (g_motor_test.phase==WAIT_READ && MrFrameType(f)==MR_READ && MR_INJECT_ROW(row,256U))) &&
+            MrValidProfile(f,MrFrameType(f),g_motor_test.session,row,g_motor_test.profile)) {
+            f[MrFrameBytes(MrFrameType(f))-1U]^=1U;
+        }
+#else
+        /* Motor-disabled qualification: damage the first copy every 128 rows. */
+        if (committed && g_motor_test.phase==WAIT_NEXT && MrFrameType(f)==MR_MEAS &&
+            ((row+1U)%128U)==0U && MrValidProfile(f,MR_MEAS,g_motor_test.session,row,g_motor_test.profile)) {
+            f[MR_DATA_OFFSET]^=1U;
+        }
+#endif
+#endif
         if (receive(f,now)!=0) { return -1; }
     }
     if (status<0) { return 0; }
@@ -698,7 +980,7 @@ int MotorTest_Poll(uint32_t now)
     if (start_requested && g_motor_test.phase==WAIT_HELLO &&
         GatewayLinks_ReadyToRun() && m_confirmed && (int32_t)(last_hello-start_at)>=0) {
         g_motor_test.initial_sync_ms=now-start_at;
-        make_reply(MR_START); MrPut32(response+60,MrCrc(response,60));
+        make_reply(MR_START); MrSealFor(response,g_motor_test.session);
         if (GmReply(response,0)!=0) { return 0; }
 #if THREE_BOARD_IP570_DRIVE
         g_motor_timing.start_ms=now;
@@ -754,8 +1036,8 @@ int MotorTest_Poll(uint32_t now)
                 if (result==E3_DIST_INJECTED) { command-=E3_DIST_MAG_Q32; }
             }
 #endif
-            make_reply(MR_RESULT); MrPut64(response+32,(uint64_t)command);
-            MrPut32(response+60,MrCrc(response,60));
+            make_reply(MR_RESULT); MrPut64(response+MR_DATA_OFFSET,(uint64_t)command);
+            MrSealFor(response,g_motor_test.session);
             if (GmReply(response,1)!=0) { return fail(420U); }
             g_motor_test.phase=WAIT_READ;
             g_motor_test.u[row%MR_RECORD_STEPS]=u;
@@ -798,6 +1080,13 @@ int MotorTest_Poll(uint32_t now)
         g_motor_timing.ready_ms=now;
         g_motor_timing.ready_tick=Timebase_Microseconds();
         g_motor_timing.flags|=MOTOR_TIMING_READY;
+        if (now-g_motor_timing.ack_ms<64U) {
+            unsigned elapsed=(uint16_t)(g_motor_timing.ready_tick-g_motor_timing.ack_tick);
+            if (elapsed>g_motor_budget.max_prepare_us) {
+                g_motor_budget.max_prepare_us=elapsed;
+                g_motor_budget.prepare_row=row;
+            }
+        } else { ++g_motor_budget.missing; }
 #if IP570_SCHEDULE_TELEMETRY
         g_motor_test.trace[(row-1U)%MR_RECORD_STEPS].g_ready=(uint16_t)g_motor_timing.ready_tick;
         g_motor_test.trace[(row-1U)%MR_RECORD_STEPS].stock=(uint16_t)g_gateway_business_records.min_stock;
@@ -808,7 +1097,7 @@ int MotorTest_Poll(uint32_t now)
     if ((g_motor_test.phase==WAIT_OUTPUT || g_motor_test.phase==WAIT_READ ||
          g_motor_test.phase==WAIT_ACK) && now-phase_started>=12U) { return fail(421U); }
 #endif
-#if IP570_SCHEDULE_REPLAY
+#if IP570_SCHEDULE_REPLAY || (defined(FC_WIRELESS_20_13) && FC_WIRELESS_20_13)
     if (g_motor_test.phase==WAIT_PREPARATION && Gateway_State()==GW_FLOW_READY) {
         if (Gateway_SubmitMeasurement(three_first+row,held_measurement,phase_started,now)!=0) {
             return fail(406U);
@@ -817,7 +1106,11 @@ int MotorTest_Poll(uint32_t now)
         work=1;
     }
 #endif
+#if defined(FC_WIRELESS_20_13) && FC_WIRELESS_20_13
+    if (g_motor_test.phase==WAIT_NEXT && now-phase_started>=80U) { return fail(422U); }
+#else
     if (g_motor_test.phase==WAIT_NEXT && now-phase_started>=40U) { return fail(422U); }
+#endif
     if (g_motor_test.phase==WAIT_FIRST && now-phase_started>=2000U) {
         return restart(now);
     }

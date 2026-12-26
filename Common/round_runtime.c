@@ -1,4 +1,10 @@
 #include "round_runtime.h"
+#if defined(LIVE52_ESP32_FAST) && LIVE52_ESP32_FAST && defined(ESP_PLATFORM)
+#include "esp_attr.h"
+#define RT_IRAM IRAM_ATTR
+#else
+#define RT_IRAM
+#endif
 #include <string.h>
 
 enum {
@@ -54,7 +60,10 @@ int runtime_init(RoundRuntime *rt, WireRole role, uint64_t step,
         if (!field_is_canonical(&state[i])) { return -1; }
     }
     memcpy(rt->matrix, matrix, sizeof(rt->matrix));
-    memcpy(rt->state, state, sizeof(rt->state));
+    memcpy(rt->state, state, sizeof(rt->pending));
+#if LIVE52_RECEIPT
+    rt->receipt_ready = 1U;
+#endif
     rt->role = role;
     rt->pool = pool;
     if (pool != NULL) { material_init(pool, binding, step); }
@@ -69,6 +78,17 @@ int runtime_ready_to_start(const RoundRuntime *rt)
     return rt != NULL && rt->phase == IDLE && rt->step == rt->state_version && rt->step != UINT64_MAX;
 }
 
+#if LIVE52_RECEIPT
+int runtime_set_receipt(RoundRuntime *rt, uint64_t step, const FieldElement *share)
+{
+    if (!runtime_ready_to_start(rt) || rt->step != step || rt->receipt_ready ||
+        share == NULL || !field_is_canonical(share)) { return -1; }
+    rt->state[SC_STATE] = *share;
+    rt->receipt_ready = 1U;
+    return 0;
+}
+#endif
+
 int runtime_start_cached(RoundRuntime *rt, uint64_t material_step, const FieldElement *u,
                   const FieldElement *v, uint8_t *tx, size_t cap, size_t *written, const FieldElement *cached)
 {
@@ -76,6 +96,10 @@ int runtime_start_cached(RoundRuntime *rt, uint64_t material_step, const FieldEl
     if (!runtime_ready_to_start(rt) || material_step != rt->step) {
         return fail(rt);
     }
+#if LIVE52_RECEIPT
+    if (!rt->receipt_ready) { return fail(rt); }
+    rt->receipt_ready = 0U;
+#endif
     memset(&rt->compute, 0, sizeof(rt->compute));
     if (rt->pool != NULL) {
         rt->correction = material_claim(rt->pool, rt->step);
@@ -118,7 +142,19 @@ static int input_values(RoundRuntime *rt, const FieldElement *values, const Fiel
     return 0;
 }
 
-int runtime_input(RoundRuntime *rt, const uint8_t *rx, size_t len,
+/* wire_decode already checked the route and tag. Only decode into private
+ * scratch here. No element is consumed if a later word fails validation. */
+static int unpack_scratch(const WireFrame *frame, FieldElement *scratch, size_t count)
+{
+    size_t i;
+    if (frame->body_length != count * FIELD_BYTES) { return -1; }
+    for (i = 0U; i < count; ++i) {
+        if (field_from_bytes_be(&scratch[i], frame->body + i * FIELD_BYTES) != FIELD_OK) { return -1; }
+    }
+    return 0;
+}
+
+RT_IRAM int runtime_input(RoundRuntime *rt, const uint8_t *rx, size_t len,
                   uint8_t *tx, size_t cap, size_t *written)
 {
     WireFrame frame;
@@ -128,7 +164,7 @@ int runtime_input(RoundRuntime *rt, const uint8_t *rx, size_t len,
     count = rt->role == WIRE_P1 ? SC_INPUT : SC_INPUT + RUNTIME_CORRECTION_WORDS;
     if (wire_decode(&frame, WIRE_CLIENT, rt->role, rx, len) != 0 ||
         frame.tag != WIRE_INPUT || frame.step != rt->step ||
-        wire_decode_values(&frame, WIRE_CLIENT, rt->role, scratch, count) != 0) { return fail(rt); }
+        unpack_scratch(&frame, scratch, count) != 0) { return fail(rt); }
     return input_values(rt, scratch, scratch + SC_INPUT, tx, cap, written);
 }
 
@@ -166,14 +202,14 @@ static int stage_matrix(RoundRuntime *rt, FieldElement scratch[SC_PREFIX_WORDS])
 static void commit_if_ready(RoundRuntime *rt)
 {
     if ((rt->ready_flags & (READY_SENT | READY_RECEIVED)) == (READY_SENT | READY_RECEIVED)) {
-        memcpy(rt->state, rt->pending, sizeof(rt->state));
+        memcpy(rt->state, rt->pending, sizeof(rt->pending));
         ++rt->state_version;
         /* 保持 step 为已提交轮次，直到该轮输出传输结束。 */
         rt->phase = OUTPUT;
     }
 }
 
-int runtime_peer(RoundRuntime *rt, const uint8_t *rx, size_t len)
+RT_IRAM int runtime_peer(RoundRuntime *rt, const uint8_t *rx, size_t len)
 {
     WireFrame frame;
     FieldElement scratch[SC_PREFIX_WORDS];
@@ -193,7 +229,7 @@ int runtime_peer(RoundRuntime *rt, const uint8_t *rx, size_t len)
     }
     if (wire_decode(&frame, peer_role(rt), rt->role, rx, len) != 0 ||
         frame.tag != expected_tag || frame.step != rt->step ||
-        wire_decode_values(&frame, peer_role(rt), rt->role, scratch, count) != 0) {
+        unpack_scratch(&frame, scratch, count) != 0) {
         return fail(rt);
     }
     switch (expected_tag) {
@@ -215,7 +251,7 @@ int runtime_peer(RoundRuntime *rt, const uint8_t *rx, size_t len)
     }
 }
 
-int runtime_emit(RoundRuntime *rt, uint8_t tag, uint8_t *tx, size_t cap, size_t *written)
+RT_IRAM int runtime_emit(RoundRuntime *rt, uint8_t tag, uint8_t *tx, size_t cap, size_t *written)
 {
     FieldElement scratch[SC_STATE];
     if (rt == NULL) { return -1; }
@@ -238,7 +274,7 @@ int runtime_emit(RoundRuntime *rt, uint8_t tag, uint8_t *tx, size_t cap, size_t 
     return 0;
 }
 
-int runtime_sent(RoundRuntime *rt, uint8_t tag, uint64_t step)
+RT_IRAM int runtime_sent(RoundRuntime *rt, uint8_t tag, uint64_t step)
 {
     if (rt == NULL || step != rt->step) { return fail(rt); }
     if (tag == WIRE_PREFIX && rt->phase == PREFIX_TX) {

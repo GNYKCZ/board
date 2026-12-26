@@ -27,7 +27,7 @@ unsigned refill_space(const MaterialRefill *cache);
 int refill_store(MaterialRefill *cache, uint64_t step, const RuntimeCorrection *material);
 int refill_encode_fragment(const MaterialRefill *cache, const uint8_t binding[32], uint8_t out[WIRE_P2_COMPACT_MAX_BYTES]);
 int refill_fragment_sent(MaterialRefill *cache);
-int refill_encode_query(MaterialRefill *cache, const uint8_t binding[32], uint8_t out[19]);
+int refill_encode_query(MaterialRefill *cache, const uint8_t binding[32], uint8_t out[WIRE_P2_COMPACT_OVERHEAD]);
 int refill_credit(MaterialRefill *cache, const uint8_t binding[32], const uint8_t *data, size_t length);
 int refill_consume(MaterialRefill *cache, uint64_t step);
 #endif

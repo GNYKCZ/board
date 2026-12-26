@@ -8,5 +8,9 @@ extern volatile unsigned g_wifi_fault,g_wifi_online,g_wifi_cells,g_wifi_sent,g_w
 void WifiFail(unsigned why);
 void WifiDispatch(void);
 void WifiPrepare(uint8_t *cell);
+#if WIFI_IRQ
+int WifiPreviewNext(uint8_t *cell);
+#endif
 void WifiComplete(const uint8_t *cell);
+void WifiFreezeFaultRecords(void);
 #endif

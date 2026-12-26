@@ -13,5 +13,13 @@ int BridgeSPI_Init(enum BridgeBoard board);
 int BridgeSPI_Start(const uint8_t *tx, uint8_t *rx, size_t length, uint16_t now, uint16_t timeout_us);
 enum BridgeState BridgeSPI_Poll(uint16_t now);
 void BridgeSPI_Stop(void);
+#if WIFI_PIPELINE
+#if WIFI_IRQ
+int BridgeSPI_Arm(const uint8_t *tx,uint8_t *rx,size_t length,uint16_t timeout);
+void TIM2_IRQHandler(void);
+#endif
+void BridgeSPI_DmaIRQ(void);
+void BridgeSPI_ReadyIRQ(void);
+#endif
 
 #endif

@@ -4,12 +4,20 @@
 #include <string.h>
 #include "../experiments/p25519/p25519.c"
 
-const FieldElement FIELD_MODULUS={{0xffffffedU,0xffffffffU,0xffffffffU,0xffffffffU,
+#if defined(LIVE52_ESP32_FAST) && LIVE52_ESP32_FAST && defined(ESP_PLATFORM)
+#define FC_IRAM IRAM_ATTR
+#define FC_DRAM DRAM_ATTR
+#else
+#define FC_IRAM
+#define FC_DRAM
+#endif
+
+const FC_DRAM FieldElement FIELD_MODULUS={{0xffffffedU,0xffffffffU,0xffffffffU,0xffffffffU,
                                   0xffffffffU,0xffffffffU,0xffffffffU,0x7fffffffU}};
-static const FieldElement HALF_MODULUS={{0xfffffff6U,0xffffffffU,0xffffffffU,0xffffffffU,
+static const FC_DRAM FieldElement HALF_MODULUS={{0xfffffff6U,0xffffffffU,0xffffffffU,0xffffffffU,
                                         0xffffffffU,0xffffffffU,0xffffffffU,0x3fffffffU}};
 
-static int compare(const FieldElement *a,const FieldElement *b)
+static FC_IRAM int compare(const FieldElement *a,const FieldElement *b)
 {
     unsigned i;
     for (i=FIELD_LIMBS;i>0;--i) {
@@ -18,23 +26,29 @@ static int compare(const FieldElement *a,const FieldElement *b)
     return 0;
 }
 
-int field_is_canonical(const FieldElement *value)
-{ return value!=NULL && compare(value,&FIELD_MODULUS)<0; }
+FC_IRAM int field_is_canonical(const FieldElement *value)
+{
+    /* Same most-significant-word comparison as compare(). The top word
+     * alone decides all but the boundary case. */
+    if (!value) { return 0; }
+    if (value->limb[7] != FIELD_MODULUS.limb[7]) { return value->limb[7] < FIELD_MODULUS.limb[7]; }
+    return p255_is_canonical(value);
+}
 
-static int check_binary(FieldElement *out,const FieldElement *a,const FieldElement *b)
+static FC_IRAM int check_binary(FieldElement *out,const FieldElement *a,const FieldElement *b)
 {
     if (!out || !a || !b) { return FIELD_ERR_ARGUMENT; }
     return field_is_canonical(a)&&field_is_canonical(b)?FIELD_OK:FIELD_ERR_CANONICAL;
 }
 
-int field_add(FieldElement *out,const FieldElement *a,const FieldElement *b)
+FC_IRAM int field_add(FieldElement *out,const FieldElement *a,const FieldElement *b)
 {
     int rc=check_binary(out,a,b);
     if (!rc) { p255_add(out,a,b); }
     return rc;
 }
 
-int field_sub(FieldElement *out,const FieldElement *a,const FieldElement *b)
+FC_IRAM int field_sub(FieldElement *out,const FieldElement *a,const FieldElement *b)
 {
     int rc=check_binary(out,a,b);
     if (!rc) { p255_sub(out,a,b); }
@@ -47,13 +61,13 @@ int field_neg(FieldElement *out,const FieldElement *value)
     return field_sub(out,&zero,value);
 }
 
-void field_acc_init(FieldAccumulator *acc,const FieldElement *base)
+FC_IRAM void field_acc_init(FieldAccumulator *acc,const FieldElement *base)
 {
     memset(acc,0,sizeof(*acc));
     if (base) { memcpy(acc->value.limb,base->limb,sizeof(*base)); }
 }
 
-void field_acc_product_canonical(FieldAccumulator *acc,const FieldElement *a,const FieldElement *b)
+FC_IRAM void field_acc_product_canonical(FieldAccumulator *acc,const FieldElement *a,const FieldElement *b)
 {
     p255_acc_add(&acc->value,a,b);
     ++acc->terms;
@@ -66,7 +80,7 @@ int field_acc_product(FieldAccumulator *acc,const FieldElement *a,const FieldEle
     return 0;
 }
 
-int field_acc_finish(FieldElement *out,const FieldAccumulator *acc)
+FC_IRAM int field_acc_finish(FieldElement *out,const FieldAccumulator *acc)
 {
     if (!out || !acc || acc->terms>10U) { return -1; }
     p255_acc_finish(out,&acc->value);
@@ -83,13 +97,13 @@ int field_mul(FieldElement *out,const FieldElement *a,const FieldElement *b)
     return field_acc_finish(out,&acc);
 }
 
-int field_from_bytes_be(FieldElement *out,const uint8_t bytes[FIELD_BYTES])
+FC_IRAM int field_from_bytes_be(FieldElement *out,const uint8_t bytes[FIELD_BYTES])
 {
     if (!out || !bytes) { return FIELD_ERR_ARGUMENT; }
     return p255_decode(out,bytes)==0?FIELD_OK:FIELD_ERR_CANONICAL;
 }
 
-int field_to_bytes_be(uint8_t bytes[FIELD_BYTES],const FieldElement *value)
+FC_IRAM int field_to_bytes_be(uint8_t bytes[FIELD_BYTES],const FieldElement *value)
 {
     if (!bytes || !value) { return FIELD_ERR_ARGUMENT; }
     if (!field_is_canonical(value)) { return FIELD_ERR_CANONICAL; }
@@ -97,21 +111,21 @@ int field_to_bytes_be(uint8_t bytes[FIELD_BYTES],const FieldElement *value)
     return FIELD_OK;
 }
 
-int field_scale_q16(FieldElement *out,const FieldElement *in)
+FC_IRAM int field_scale_q16(FieldElement *out,const FieldElement *in)
 {
     int rc=check_binary(out,in,in);
     if (!rc) { p255_scale(out,in); }
     return rc;
 }
 
-int field_unscale_q16(FieldElement *out,const FieldElement *in)
+FC_IRAM int field_unscale_q16(FieldElement *out,const FieldElement *in)
 {
     int rc=check_binary(out,in,in);
     if (!rc) { p255_unscale(out,in); }
     return rc;
 }
 
-int field_from_i64(FieldElement *out, int64_t value)
+FC_IRAM int field_from_i64(FieldElement *out, int64_t value)
 {
     FieldElement result = {{0U, 0U, 0U, 0U}};
     uint64_t magnitude;
@@ -147,7 +161,7 @@ int field_to_i64(int64_t *out, const FieldElement *value)
     return FIELD_OK;
 }
 
-int field_centered_low_bits(int32_t *out, const FieldElement *value, uint32_t bits)
+FC_IRAM int field_centered_low_bits(int32_t *out, const FieldElement *value, uint32_t bits)
 {
     uint32_t low, base;
     if (out == NULL || value == NULL) { return FIELD_ERR_ARGUMENT; }

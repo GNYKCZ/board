@@ -4,12 +4,22 @@
 
 static uint32_t read_le(const uint8_t *p)
 { return (uint32_t)p[0]|((uint32_t)p[1]<<8)|((uint32_t)p[2]<<16)|((uint32_t)p[3]<<24); }
-static uint32_t rol(uint32_t x,unsigned n) { return (x<<n)|(x>>(32U-n)); }
-static void quarter(uint32_t *x,unsigned a,unsigned b,unsigned c,unsigned d)
+#if defined(__CC_ARM)
+#define STREAM_INLINE static __forceinline
+#else
+#define STREAM_INLINE static inline
+#endif
+STREAM_INLINE uint32_t rol(uint32_t x,unsigned n) { return (x<<n)|(x>>(32U-n)); }
+/* Each quarter touches four distinct words. Keep the intermediate
+ * values in registers, with constant rotation distances on Cortex-M3. */
+STREAM_INLINE void quarter(uint32_t *x,unsigned a,unsigned b,unsigned c,unsigned d)
 {
-    x[a]+=x[b]; x[d]=rol(x[d]^x[a],16); x[c]+=x[d]; x[b]=rol(x[b]^x[c],12);
-    x[a]+=x[b]; x[d]=rol(x[d]^x[a],8); x[c]+=x[d]; x[b]=rol(x[b]^x[c],7);
+    uint32_t va=x[a], vb=x[b], vc=x[c], vd=x[d];
+    va+=vb; vd=rol(vd^va,16); vc+=vd; vb=rol(vb^vc,12);
+    va+=vb; vd=rol(vd^va,8);  vc+=vd; vb=rol(vb^vc,7);
+    x[a]=va; x[b]=vb; x[c]=vc; x[d]=vd;
 }
+#undef STREAM_INLINE
 int wire_chacha_block(uint8_t out[64],const uint8_t key[32],const uint8_t nonce[12],uint32_t counter)
 {
     uint32_t initial[16],x[16]; unsigned i;

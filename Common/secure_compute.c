@@ -1,9 +1,15 @@
 #include "secure_compute.h"
 #include <stddef.h>
+#if defined(LIVE52_ESP32_FAST) && LIVE52_ESP32_FAST && defined(ESP_PLATFORM)
+#include "esp_attr.h"
+#define SC_IRAM IRAM_ATTR
+#else
+#define SC_IRAM
+#endif
 
 enum { EMPTY, PREFIX_SENT, PREFIX_OPEN, BOUND, SUFFIX_SENT, TERMINAL };
 
-static int valid(const FieldElement *values, unsigned count)
+static SC_IRAM int valid(const FieldElement *values, unsigned count)
 {
     unsigned i;
     if (values == NULL) { return 0; }
@@ -30,18 +36,20 @@ static int prefix_impl(SecureMatrixRound *round, uint8_t party, const FieldEleme
     if (round == NULL || round->phase != EMPTY) { return -1; }
     sc_abort(round);
     if (party > 1U || out == NULL || !valid(matrix, SC_ROWS * SC_INNER) ||
-        !valid(state, SC_STATE) || !valid(u, SC_ROWS * SC_INNER) || !valid(v, SC_INNER) ||
+        !valid(state, SC_PREFIX_INPUTS) || !valid(u, SC_ROWS * SC_INNER) || !valid(v, SC_INNER) ||
         (cached!=NULL && !valid(cached,SC_ROWS*SC_INNER))) { return -1; }
+    /* valid() checks all inputs before use. Internal P255 operations
+     * preserve canonical residues, including when an operand aliases out. */
     round->party = party;
     round->u = u;
     round->v = v;
     for (i = 0U; i < SC_ROWS * SC_INNER; ++i) {
         if (cached!=NULL) { round->prefix[i]=cached[i]; }
-        else { (void)field_sub(&round->prefix[i], &matrix[i], &u[i]); }
+        else { p255_sub(&round->prefix[i], &matrix[i], &u[i]); }
     }
-    for (i = 0U; i < SC_STATE; ++i) {
+    for (i = 0U; i < SC_PREFIX_INPUTS; ++i) {
         unsigned offset = SC_ROWS * SC_INNER + i;
-        (void)field_sub(&round->prefix[offset], &state[i], &v[i]);
+        p255_sub(&round->prefix[offset], &state[i], &v[i]);
     }
     round->phase = PREFIX_SENT;
     *out = round->prefix;
@@ -65,7 +73,7 @@ int sc_open_prefix(SecureMatrixRound *round, const FieldElement *peer)
         return -1;
     }
     for (i = 0U; i < SC_PREFIX_WORDS; ++i) {
-        (void)field_add(&round->prefix[i], &round->prefix[i], &peer[i]);
+        p255_add(&round->prefix[i], &round->prefix[i], &peer[i]);
     }
     for (row = 0U; row < SC_ROWS; ++row) {
         FieldAccumulator sum;
@@ -75,19 +83,19 @@ int sc_open_prefix(SecureMatrixRound *round, const FieldElement *peer)
             FieldElement left = round->u[offset];
             const FieldElement *e = &round->prefix[offset];
             /* 公开交叉项只归 party 0。整行最多10项后统一约简。 */
-            if (round->party == 0U) { (void)field_add(&left, &left, e); }
+            if (round->party == 0U) { p255_add(&left, &left, e); }
             field_acc_product_canonical(&sum, e, &round->v[col]);
-            if (col < SC_STATE) {
+            if (col < SC_PREFIX_INPUTS) {
                 field_acc_product_canonical(&sum, &left, &round->prefix[SC_ROWS * SC_INNER + col]);
             } else {
-                round->suffix[row * SC_INPUT + col - SC_STATE] = left;
+                round->suffix[row * SC_INPUT + col - SC_PREFIX_INPUTS] = left;
             }
         }
         (void)field_acc_finish(&round->base[row],&sum);
     }
     /* 只保留测量对应的 V 分量，释放 U/V 工作区供后续阶段复用。 */
     for (i = 0U; i < SC_INPUT; ++i) {
-        round->input_mask[i] = round->v[SC_STATE + i];
+        round->input_mask[i] = round->v[SC_PREFIX_INPUTS + i];
     }
     round->u = NULL;
     round->v = NULL;
@@ -102,20 +110,20 @@ int sc_bind(SecureMatrixRound *round, const FieldElement *w)
     sc_abort(round);
     if (!valid(w, SC_ROWS)) { return -1; }
     for (i = 0U; i < SC_ROWS; ++i) {
-        (void)field_add(&round->base[i], &round->base[i], &w[i]);
+        p255_add(&round->base[i], &round->base[i], &w[i]);
     }
     round->phase = BOUND;
     return 0;
 }
 
-int sc_suffix(SecureMatrixRound *round, const FieldElement *input, FieldElement *out)
+SC_IRAM int sc_suffix(SecureMatrixRound *round, const FieldElement *input, FieldElement *out)
 {
     unsigned i;
     if (round == NULL || round->phase != BOUND) { return -1; }
     sc_abort(round);
     if (out == NULL || !valid(input, SC_INPUT)) { return -1; }
     for (i = 0U; i < SC_INPUT; ++i) {
-        (void)field_sub(&round->input_mask[i], &input[i], &round->input_mask[i]);
+        p255_sub(&round->input_mask[i], &input[i], &round->input_mask[i]);
         out[i] = round->input_mask[i];
     }
     round->phase = SUFFIX_SENT;
@@ -129,7 +137,7 @@ void sc_trunc_abort(SecureTruncationRound *round)
     if (round != NULL) { round->phase = TRUNC_TERMINAL; }
 }
 
-int sc_trunc_prepare(SecureTruncationRound *round, uint8_t party, const FieldElement *raw,
+SC_IRAM int sc_trunc_prepare(SecureTruncationRound *round, uint8_t party, const FieldElement *raw,
                      const FieldElement *r, const FieldElement *r_prime)
 {
     static const FieldElement half = {{32768U}};
@@ -141,10 +149,19 @@ int sc_trunc_prepare(SecureTruncationRound *round, uint8_t party, const FieldEle
     for (i = 0U; i < SC_STATE; ++i) {
         FieldElement mask;
         /* base=m_i+r'_i，掩码为 base+2^16*r_i，只有 P1 加半单位。 */
+#if LIVE52_COMPACT
+        /* All three arrays passed valid() above. Use the same canonical
+         * operations without repeating input checks on every temporary. */
+        p255_add(&round->base[i], &raw[i], &r_prime[i]);
+        p255_scale(&mask, &r[i]);
+        p255_add(&mask, &mask, &round->base[i]);
+        if (party == 0U) { p255_add(&mask, &mask, &half); }
+#else
         (void)field_add(&round->base[i], &raw[i], &r_prime[i]);
         (void)field_scale_q16(&mask, &r[i]);
         (void)field_add(&mask, &mask, &round->base[i]);
         if (party == 0U) { (void)field_add(&mask, &mask, &half); }
+#endif
         round->masked[i] = mask;
     }
     round->party = party;
@@ -152,7 +169,7 @@ int sc_trunc_prepare(SecureTruncationRound *round, uint8_t party, const FieldEle
     return 0;
 }
 
-int sc_trunc_p2_message(SecureTruncationRound *round, FieldElement *out)
+SC_IRAM int sc_trunc_p2_message(SecureTruncationRound *round, FieldElement *out)
 {
     unsigned i;
     if (round == NULL || round->party != 1U || round->phase != TRUNC_PREPARED) { return -1; }
@@ -163,7 +180,7 @@ int sc_trunc_p2_message(SecureTruncationRound *round, FieldElement *out)
     return 0;
 }
 
-int sc_trunc_finish(SecureTruncationRound *round, const FieldElement *peer, FieldElement *out)
+SC_IRAM int sc_trunc_finish(SecureTruncationRound *round, const FieldElement *peer, FieldElement *out)
 {
     unsigned i;
     if (round == NULL || round->phase != (round->party == 0U ? TRUNC_PREPARED : TRUNC_EXPORTED)) {
@@ -176,20 +193,31 @@ int sc_trunc_finish(SecureTruncationRound *round, const FieldElement *peer, Fiel
         if (round->party == 0U) {
             FieldElement opened, correction;
             int32_t low = 0;
+#if LIVE52_COMPACT
+            p255_add(&opened, &round->masked[i], &peer[i]);
+            low = p255_centered_low16(&opened);
+#else
             (void)field_add(&opened, &round->masked[i], &peer[i]);
             (void)field_centered_low_bits(&low, &opened, 16U);
+#endif
             /* 减 2^15 后再中心化等价于翻转符号半区。
              * 先恢复 opened 的中心代表元，不能先在 q 内减半单位再恢复。 */
             low += low < 0 ? 32768 : -32768;
             (void)field_from_i64(&correction, low);
+#if LIVE52_COMPACT
+            p255_sub(&numerator, &numerator, &correction);
+        }
+        p255_unscale(&out[i], &numerator);
+#else
             (void)field_sub(&numerator, &numerator, &correction);
         }
         (void)field_unscale_q16(&out[i], &numerator);
+#endif
     }
     return 0;
 }
 
-int sc_finish(SecureMatrixRound *round, const FieldElement *peer, FieldElement *out)
+SC_IRAM int sc_finish(SecureMatrixRound *round, const FieldElement *peer, FieldElement *out)
 {
     FieldElement opened[SC_INPUT];
     unsigned row, col;
@@ -197,7 +225,12 @@ int sc_finish(SecureMatrixRound *round, const FieldElement *peer, FieldElement *
     sc_abort(round);
     if (out == NULL || !valid(peer, SC_INPUT)) { return -1; }
     for (col = 0U; col < SC_INPUT; ++col) {
+#if LIVE52_COMPACT
+        /* sc_suffix set input_mask and valid() checked the entire peer vector. */
+        p255_add(&opened[col], &round->input_mask[col], &peer[col]);
+#else
         (void)field_add(&opened[col], &round->input_mask[col], &peer[col]);
+#endif
     }
     for (row = 0U; row < SC_ROWS; ++row) {
         FieldAccumulator sum;

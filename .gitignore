@@ -5,3 +5,9 @@
 **/*.uvoptx
 __pycache__/
 /Gateway/PROTOCOL/drive_correction_private.h
+/ESP32/BenchPmk.h
+Esp32FourBoard/Build/
+Esp32FourBoard/obj/
+*.exe
+**/DebugConfig/
+**/RTE/
