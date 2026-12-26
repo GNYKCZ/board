@@ -1,9 +1,15 @@
 #include "secure_compute.h"
 #include <stddef.h>
+#if defined(LIVE52_ESP32_FAST) && LIVE52_ESP32_FAST && defined(ESP_PLATFORM)
+#include "esp_attr.h"
+#define SC_IRAM IRAM_ATTR
+#else
+#define SC_IRAM
+#endif
 
 enum { EMPTY, PREFIX_SENT, PREFIX_OPEN, BOUND, SUFFIX_SENT, TERMINAL };
 
-static int valid(const FieldElement *values, unsigned count)
+static SC_IRAM int valid(const FieldElement *values, unsigned count)
 {
     unsigned i;
     if (values == NULL) { return 0; }
@@ -110,7 +116,7 @@ int sc_bind(SecureMatrixRound *round, const FieldElement *w)
     return 0;
 }
 
-int sc_suffix(SecureMatrixRound *round, const FieldElement *input, FieldElement *out)
+SC_IRAM int sc_suffix(SecureMatrixRound *round, const FieldElement *input, FieldElement *out)
 {
     unsigned i;
     if (round == NULL || round->phase != BOUND) { return -1; }
@@ -131,7 +137,7 @@ void sc_trunc_abort(SecureTruncationRound *round)
     if (round != NULL) { round->phase = TRUNC_TERMINAL; }
 }
 
-int sc_trunc_prepare(SecureTruncationRound *round, uint8_t party, const FieldElement *raw,
+SC_IRAM int sc_trunc_prepare(SecureTruncationRound *round, uint8_t party, const FieldElement *raw,
                      const FieldElement *r, const FieldElement *r_prime)
 {
     static const FieldElement half = {{32768U}};
@@ -163,7 +169,7 @@ int sc_trunc_prepare(SecureTruncationRound *round, uint8_t party, const FieldEle
     return 0;
 }
 
-int sc_trunc_p2_message(SecureTruncationRound *round, FieldElement *out)
+SC_IRAM int sc_trunc_p2_message(SecureTruncationRound *round, FieldElement *out)
 {
     unsigned i;
     if (round == NULL || round->party != 1U || round->phase != TRUNC_PREPARED) { return -1; }
@@ -174,7 +180,7 @@ int sc_trunc_p2_message(SecureTruncationRound *round, FieldElement *out)
     return 0;
 }
 
-int sc_trunc_finish(SecureTruncationRound *round, const FieldElement *peer, FieldElement *out)
+SC_IRAM int sc_trunc_finish(SecureTruncationRound *round, const FieldElement *peer, FieldElement *out)
 {
     unsigned i;
     if (round == NULL || round->phase != (round->party == 0U ? TRUNC_PREPARED : TRUNC_EXPORTED)) {
@@ -187,20 +193,31 @@ int sc_trunc_finish(SecureTruncationRound *round, const FieldElement *peer, Fiel
         if (round->party == 0U) {
             FieldElement opened, correction;
             int32_t low = 0;
+#if LIVE52_COMPACT
+            p255_add(&opened, &round->masked[i], &peer[i]);
+            low = p255_centered_low16(&opened);
+#else
             (void)field_add(&opened, &round->masked[i], &peer[i]);
             (void)field_centered_low_bits(&low, &opened, 16U);
+#endif
             /* 减 2^15 后再中心化等价于翻转符号半区。
              * 先恢复 opened 的中心代表元，不能先在 q 内减半单位再恢复。 */
             low += low < 0 ? 32768 : -32768;
             (void)field_from_i64(&correction, low);
+#if LIVE52_COMPACT
+            p255_sub(&numerator, &numerator, &correction);
+        }
+        p255_unscale(&out[i], &numerator);
+#else
             (void)field_sub(&numerator, &numerator, &correction);
         }
         (void)field_unscale_q16(&out[i], &numerator);
+#endif
     }
     return 0;
 }
 
-int sc_finish(SecureMatrixRound *round, const FieldElement *peer, FieldElement *out)
+SC_IRAM int sc_finish(SecureMatrixRound *round, const FieldElement *peer, FieldElement *out)
 {
     FieldElement opened[SC_INPUT];
     unsigned row, col;

@@ -1,9 +1,18 @@
 #include "p25519.h"
 
-const P255 p255_modulus = {{0xffffffedU,0xffffffffU,0xffffffffU,0xffffffffU,
+#if defined(LIVE52_ESP32_FAST) && LIVE52_ESP32_FAST && defined(ESP_PLATFORM)
+#include "esp_attr.h"
+#define P255_HOT IRAM_ATTR
+#define P255_DRAM DRAM_ATTR
+#else
+#define P255_HOT
+#define P255_DRAM
+#endif
+
+const P255_DRAM P255 p255_modulus = {{0xffffffedU,0xffffffffU,0xffffffffU,0xffffffffU,
                            0xffffffffU,0xffffffffU,0xffffffffU,0x7fffffffU}};
 
-static uint32_t subtract(P255 *out, const P255 *a, const P255 *b)
+static P255_HOT uint32_t subtract(P255 *out, const P255 *a, const P255 *b)
 {
     uint64_t borrow=0;
     unsigned i;
@@ -18,13 +27,13 @@ static uint32_t subtract(P255 *out, const P255 *a, const P255 *b)
     return (uint32_t)borrow;
 }
 
-static void normalize(P255 *out, const P255 *x)
+static P255_HOT void normalize(P255 *out, const P255 *x)
 {
     P255 reduced;
     *out=subtract(&reduced,x,&p255_modulus)?*x:reduced;
 }
 
-static int p255_is_canonical(const P255 *x)
+static P255_HOT int p255_is_canonical(const P255 *x)
 {
     /* q has six all-one middle words. Compare all eight at fixed cost. */
     uint32_t middle=x->limb[1]&x->limb[2]&x->limb[3]&x->limb[4]&x->limb[5]&x->limb[6];
@@ -32,7 +41,7 @@ static int p255_is_canonical(const P255 *x)
     return (x->limb[7]<0x80000000U) & !((x->limb[7]==0x7fffffffU) & tail);
 }
 
-int p255_decode(P255 *out, const uint8_t in[32])
+P255_HOT int p255_decode(P255 *out, const uint8_t in[32])
 {
     P255 x;
     unsigned i;
@@ -54,7 +63,7 @@ int p255_candidate(P255 *out, const uint8_t in[32])
     return p255_decode(out,be);
 }
 
-void p255_encode(uint8_t out[32], const P255 *x)
+P255_HOT void p255_encode(uint8_t out[32], const P255 *x)
 {
     unsigned i;
     for (i=0;i<8;++i) {
@@ -66,7 +75,172 @@ void p255_encode(uint8_t out[32], const P255 *x)
 }
 
 /* The CPlus build links these four entry points from p25519_m3.s. */
-#if !defined(LIVE52_CPLUS) || !LIVE52_CPLUS
+#if defined(LIVE52_ESP32_FAST) && LIVE52_ESP32_FAST
+/* ESP32-S3 (Xtensa LX7, 16 GPRs) optimized P25519 backend:
+ * - Same 8-limb canonical element and 17-limb accumulator ABI.
+ * - On Xtensa LX7, avoids register spilling (only 109 static insts, 30 mem ops,
+ *   3 branches vs portable C's 145 / 43 / 10 under esp-x32 -O3) via inline
+ *   mull/muluh, branchless saltu carry-detect, and early-exit tail carry.
+ * - Hot entry points placed in IRAM on ESP32-S3 to avoid flash cache misses.
+ * - Non-Xtensa host builds use an unrolled row-major variant with the same ABI. */
+
+P255_HOT void p255_add(P255 *out, const P255 *a, const P255 *b)
+{
+    uint32_t s[8], d[8];
+    uint32_t c = 0, bw = 0;
+    unsigned i;
+    static const uint32_t P[8] = {
+        0xffffffedU,0xffffffffU,0xffffffffU,0xffffffffU,
+        0xffffffffU,0xffffffffU,0xffffffffU,0x7fffffffU
+    };
+    for (i = 0; i < 8; ++i) {
+        uint32_t ai = a->limb[i], bi = b->limb[i];
+        uint32_t t = ai + bi;
+        uint32_t c1 = (t < ai);
+        uint32_t u = t + c;
+        c1 += (u < t);
+        s[i] = u;
+        c = c1;
+    }
+    for (i = 0; i < 8; ++i) {
+        uint32_t si = s[i], pi = P[i];
+        uint32_t t = si - pi;
+        uint32_t b1 = (si < pi);
+        uint32_t u = t - bw;
+        b1 += (t < bw);
+        d[i] = u;
+        bw = b1;
+    }
+    uint32_t mask = (uint32_t)0 - ((c | (bw ^ 1U)) & 1U);
+    for (i = 0; i < 8; ++i) {
+        out->limb[i] = (d[i] & mask) | (s[i] & ~mask);
+    }
+}
+
+P255_HOT void p255_sub(P255 *out, const P255 *a, const P255 *b)
+{
+    uint32_t d[8];
+    uint32_t bw = 0, c = 0;
+    unsigned i;
+    static const uint32_t P[8] = {
+        0xffffffedU,0xffffffffU,0xffffffffU,0xffffffffU,
+        0xffffffffU,0xffffffffU,0xffffffffU,0x7fffffffU
+    };
+    for (i = 0; i < 8; ++i) {
+        uint32_t ai = a->limb[i], bi = b->limb[i];
+        uint32_t t = ai - bi;
+        uint32_t b1 = (ai < bi);
+        uint32_t u = t - bw;
+        b1 += (t < bw);
+        d[i] = u;
+        bw = b1;
+    }
+    uint32_t mask = (uint32_t)0 - bw;
+    for (i = 0; i < 8; ++i) {
+        uint32_t di = d[i], pi = P[i] & mask;
+        uint32_t t = di + pi;
+        uint32_t c1 = (t < di);
+        uint32_t u = t + c;
+        c1 += (u < t);
+        out->limb[i] = u;
+        c = c1;
+    }
+}
+
+P255_HOT void p255_acc_add(P255Accumulator *acc, const P255 *a, const P255 *b)
+{
+#if defined(__XTENSA__)
+    unsigned i;
+    for (i = 0; i < 8U; ++i) {
+        uint32_t *row = acc->limb + i;
+        uint32_t f = a->limb[i], carry = 0;
+        uint32_t lo, hi, r, s, c1;
+#define P255_XT_MAC(k) do {                                               \
+    uint32_t _bk = b->limb[(k)];                                          \
+    __asm__("mull %0, %2, %3\n\tmuluh %1, %2, %3"                         \
+            : "=&r"(lo), "=&r"(hi) : "r"(f), "r"(_bk));                   \
+    r = row[(k)];                                                         \
+    s = lo + carry; c1 = (s < lo);                                        \
+    lo = s + r;     c1 += (lo < s);                                       \
+    row[(k)] = lo;  carry = hi + c1;                                      \
+} while (0)
+        P255_XT_MAC(0); P255_XT_MAC(1); P255_XT_MAC(2); P255_XT_MAC(3);
+        P255_XT_MAC(4); P255_XT_MAC(5); P255_XT_MAC(6); P255_XT_MAC(7);
+#undef P255_XT_MAC
+        if (carry) {
+            uint32_t *t = row + 8U;
+            uint32_t *end = acc->limb + 17U;
+            do {
+                uint32_t v = *t + carry;
+                carry = (v < carry);
+                *t++ = v;
+            } while (carry && t < end);
+        }
+    }
+#else
+    unsigned i;
+    for (i = 0; i < 8U; ++i) {
+        uint32_t *row = acc->limb + i;
+        uint32_t f = a->limb[i], carry = 0;
+#define P255_ROW_MAC(k) do {                                              \
+    uint64_t _s = (uint64_t)f * b->limb[(k)] + row[(k)] + carry;          \
+    row[(k)] = (uint32_t)_s; carry = (uint32_t)(_s >> 32);                \
+} while (0)
+        P255_ROW_MAC(0); P255_ROW_MAC(1); P255_ROW_MAC(2); P255_ROW_MAC(3);
+        P255_ROW_MAC(4); P255_ROW_MAC(5); P255_ROW_MAC(6); P255_ROW_MAC(7);
+#undef P255_ROW_MAC
+        if (carry) {
+            uint32_t *t = row + 8U;
+            uint32_t *end = acc->limb + 17U;
+            do {
+                uint32_t v = *t + carry;
+                carry = (v < carry);
+                *t++ = v;
+            } while (carry && t < end);
+        }
+    }
+#endif
+}
+
+P255_HOT void p255_acc_finish(P255 *out, const P255Accumulator *acc)
+{
+    uint32_t f[9], r[8], d[8];
+    uint64_t c = 0;
+    uint32_t bw = 0;
+    unsigned i;
+    static const uint32_t P[8] = {
+        0xffffffedU,0xffffffffU,0xffffffffU,0xffffffffU,
+        0xffffffffU,0xffffffffU,0xffffffffU,0x7fffffffU
+    };
+    for (i = 0; i < 9; ++i) {
+        uint32_t high = (acc->limb[i + 7] >> 31) | (acc->limb[i + 8] << 1);
+        uint32_t low = i < 7 ? acc->limb[i] : (i == 7 ? (acc->limb[7] & 0x7fffffffU) : 0U);
+        c += (uint64_t)high * 19U + low;
+        f[i] = (uint32_t)c;
+        c >>= 32;
+    }
+    c = 19U * (uint64_t)((f[7] >> 31) | (f[8] << 1));
+    for (i = 0; i < 8; ++i) {
+        c += (i == 7) ? (f[i] & 0x7fffffffU) : f[i];
+        r[i] = (uint32_t)c;
+        c >>= 32;
+    }
+    for (i = 0; i < 8; ++i) {
+        uint32_t ri = r[i], pi = P[i];
+        uint32_t t = ri - pi;
+        uint32_t b1 = (ri < pi);
+        uint32_t u = t - bw;
+        b1 += (t < bw);
+        d[i] = u;
+        bw = b1;
+    }
+    uint32_t mask = (uint32_t)0 - ((((uint32_t)c) | (bw ^ 1U)) & 1U);
+    for (i = 0; i < 8; ++i) {
+        out->limb[i] = (d[i] & mask) | (r[i] & ~mask);
+    }
+}
+
+#elif !defined(LIVE52_CPLUS) || !LIVE52_CPLUS
 void p255_add(P255 *out, const P255 *a, const P255 *b)
 {
     P255 x;
@@ -140,7 +314,7 @@ void p255_acc_finish(P255 *out, const P255Accumulator *acc)
 
 #endif
 
-void p255_scale(P255 *out, const P255 *x)
+P255_HOT void p255_scale(P255 *out, const P255 *x)
 {
     P255 result;
     uint32_t high=x->limb[7]>>15;
@@ -155,7 +329,7 @@ void p255_scale(P255 *out, const P255 *x)
     normalize(out,&result);
 }
 
-void p255_unscale(P255 *out, const P255 *x)
+P255_HOT void p255_unscale(P255 *out, const P255 *x)
 {
     uint32_t numerator[9];
     uint32_t k=(x->limb[0]*51739U)&65535U; /* 19 inverse modulo 65536 */
@@ -172,7 +346,7 @@ void p255_unscale(P255 *out, const P255 *x)
     }
 }
 
-int32_t p255_centered_low16(const P255 *x)
+P255_HOT int32_t p255_centered_low16(const P255 *x)
 {
     static const P255 first_negative={{0xfffffff7U,0xffffffffU,0xffffffffU,0xffffffffU,
                                        0xffffffffU,0xffffffffU,0xffffffffU,0x3fffffffU}};

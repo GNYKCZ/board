@@ -109,6 +109,9 @@ static ClientRound public_round;
 static uint32_t next_public;
 #endif
 
+#if defined(FC_WIRELESS_20_13) && FC_WIRELESS_20_13
+volatile uint32_t g_wl_refill_def;
+#endif
 void Gateway_Init(void)
 {
     Records_Init();
@@ -716,6 +719,23 @@ static int maintain(uint32_t now)
     }
 #endif
     if (!business.refill_active) { return 0; }
+#if defined(FC_WIRELESS_20_13) && FC_WIRELESS_20_13
+    /* Keep critical path (GW_FLOW_ROUND) and apply wait (GW_FLOW_APPLY) free of separate 289B
+     * refill bursts when stock > 0 so 0xBA DRIVE_SHARE + 0x30..0x34 REFILL coalesce into a
+     * single 334B TAG_GP2_BUNDLE on entry to GW_FLOW_MAINTENANCE. */
+    if (cache->stock > 0U && cache->fragment == 0U && !business.prequery &&
+        !cache->provisional && cache->stock < business.target_stock) {
+        if (business.state == GW_FLOW_ROUND || business.state == GW_FLOW_APPLY) {
+            extern volatile uint32_t g_wl_refill_def;
+            static uint32_t s_def_step;
+            if (s_def_step != (uint32_t)business.round.step + 1U) {
+                ++g_wl_refill_def;
+                s_def_step = (uint32_t)business.round.step + 1U;
+            }
+            return 0;
+        }
+    }
+#endif
     if (business.prequery || cache->provisional) {
         if (issue(GW_PORT_P2, GW_IO_QUERY, WIRE_P2_COMPACT_OVERHEAD, 0U) != 0 ||
             refill_encode_query(cache, business.session.binding, business.links[GW_PORT_P2].request.tx) != 0) {

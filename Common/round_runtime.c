@@ -1,4 +1,10 @@
 #include "round_runtime.h"
+#if defined(LIVE52_ESP32_FAST) && LIVE52_ESP32_FAST && defined(ESP_PLATFORM)
+#include "esp_attr.h"
+#define RT_IRAM IRAM_ATTR
+#else
+#define RT_IRAM
+#endif
 #include <string.h>
 
 enum {
@@ -148,7 +154,7 @@ static int unpack_scratch(const WireFrame *frame, FieldElement *scratch, size_t 
     return 0;
 }
 
-int runtime_input(RoundRuntime *rt, const uint8_t *rx, size_t len,
+RT_IRAM int runtime_input(RoundRuntime *rt, const uint8_t *rx, size_t len,
                   uint8_t *tx, size_t cap, size_t *written)
 {
     WireFrame frame;
@@ -203,7 +209,7 @@ static void commit_if_ready(RoundRuntime *rt)
     }
 }
 
-int runtime_peer(RoundRuntime *rt, const uint8_t *rx, size_t len)
+RT_IRAM int runtime_peer(RoundRuntime *rt, const uint8_t *rx, size_t len)
 {
     WireFrame frame;
     FieldElement scratch[SC_PREFIX_WORDS];
@@ -245,7 +251,7 @@ int runtime_peer(RoundRuntime *rt, const uint8_t *rx, size_t len)
     }
 }
 
-int runtime_emit(RoundRuntime *rt, uint8_t tag, uint8_t *tx, size_t cap, size_t *written)
+RT_IRAM int runtime_emit(RoundRuntime *rt, uint8_t tag, uint8_t *tx, size_t cap, size_t *written)
 {
     FieldElement scratch[SC_STATE];
     if (rt == NULL) { return -1; }
@@ -268,7 +274,7 @@ int runtime_emit(RoundRuntime *rt, uint8_t tag, uint8_t *tx, size_t cap, size_t 
     return 0;
 }
 
-int runtime_sent(RoundRuntime *rt, uint8_t tag, uint64_t step)
+RT_IRAM int runtime_sent(RoundRuntime *rt, uint8_t tag, uint64_t step)
 {
     if (rt == NULL || step != rt->step) { return fail(rt); }
     if (tag == WIRE_PREFIX && rt->phase == PREFIX_TX) {

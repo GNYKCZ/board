@@ -447,6 +447,7 @@ static int poll(void *context, uint32_t now)
         return work;
     }
     if (!boot_committed && Gateway_State()==GW_FLOW_READY) { return boot_poll(now); }
+    /* Dispatch P1 (INPUT 0x01) first on the critical path; P2 holds in pairWait(8000us). */
     for (port = 0U; port < GW_PORTS; ++port) {
         HardwarePending *lane = &lanes[port];
         if (lane->request == NULL) {

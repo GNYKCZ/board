@@ -56,6 +56,18 @@ static uint8_t adc_dump;
 static char adc_line[320];
 /* Outside g_mr to preserve the binary dump format. */
 static uint32_t max_checked_us, checked_row;
+#if defined(FC_WIRELESS_20_13) && FC_WIRELESS_20_13
+typedef struct {
+    uint16_t sample_tick, encoder, supply_mv, angle_age_us, angle_spread;
+    uint16_t samples[MR_ADC_WINDOW];
+    uint8_t  adc_ok;
+} WlStashSlot;
+static WlStashSlot wl_stash[2];
+static volatile uint8_t wl_stash_head, wl_stash_tail, wl_stash_len;
+static volatile uint8_t wl_missed_step, wl_boundary_armed, wl_consec_miss, wl_max_consec_miss;
+static volatile uint8_t wl_step_stashed;
+static volatile uint32_t wl_total_misses, wl_max_late_us, wl_stashed_cnt;
+#endif
 static unsigned adc_line_pos, adc_line_len;
 static struct {
     uint64_t session;
@@ -439,8 +451,13 @@ static int begin_spi(uint8_t type, enum MrState expected, enum MrState next)
 #if LIVE52_SHARED_RETRY
     /* Check again after frame construction with interrupts masked. No
      * frame may restart the original sample timer or move its compare. */
+#if defined(FC_WIRELESS_20_13) && FC_WIRELESS_20_13
+    if ((type==MR_REPLAY && elapsed(CURRENT_RECORD.sample_tick)>=MR_REPLAY_BEFORE_US) ||
+        (type==MR_MEAS && resent_row==step+1U && elapsed(CURRENT_RECORD.sample_tick)>=8000U)) {
+#else
     if ((type==MR_REPLAY && elapsed(CURRENT_RECORD.sample_tick)>=MR_REPLAY_BEFORE_US) ||
         (type==MR_MEAS && resent_row==step+1U && elapsed(CURRENT_RECORD.sample_tick)>=2000U)) {
+#endif
         stop(MR_COMMAND_TIMEOUT);
         __set_PRIMASK(key);
         return 0;
@@ -642,7 +659,7 @@ int MrInit(void)
     return 0;
 }
 #if THREE_BOARD_IP570_DRIVE && !IP570_SCHEDULE_REPLAY
-static int adc_snapshot(void)
+static int adc_snapshot_into(volatile uint16_t *dst, uint16_t *age_out, uint16_t *spread_out)
 {
     unsigned i, left, write_at, advanced, minimum=4095U, maximum=0U;
     uint16_t monitor=(uint16_t)(TIM2->CCR2-MR_ANGLE_INTERVAL_US);
@@ -657,13 +674,22 @@ static int adc_snapshot(void)
     write_at=(MR_ADC_RING-left)%MR_ADC_RING;
     /* Pin the DMA cursor. Copy completed samples before the producer wraps. */
     for (i=0;i<MR_ADC_WINDOW;++i) {
-        adc_samples[i]=angle_ring[(write_at+MR_ADC_RING-MR_ADC_WINDOW+i)%MR_ADC_RING];
-        if (adc_samples[i]<minimum) { minimum=adc_samples[i]; }
-        if (adc_samples[i]>maximum) { maximum=adc_samples[i]; }
+        uint16_t v=angle_ring[(write_at+MR_ADC_RING-MR_ADC_WINDOW+i)%MR_ADC_RING];
+        dst[i]=v;
+        if (v<minimum) { minimum=v; }
+        if (v>maximum) { maximum=v; }
     }
-    angle_age_us=(uint16_t)(elapsed(last_trigger)+(MR_ADC_WINDOW-1U)*MR_ANGLE_INTERVAL_US/2U-MR_ANGLE_ACQUIRE_US);
-    angle_spread=(uint16_t)(maximum-minimum);
+    *age_out=(uint16_t)(elapsed(last_trigger)+(MR_ADC_WINDOW-1U)*MR_ANGLE_INTERVAL_US/2U-MR_ANGLE_ACQUIRE_US);
+    *spread_out=(uint16_t)(maximum-minimum);
     if (elapsed(supply_started)>MR_SUPPLY_INTERVAL_US+200U) { return 0; }
+    return 1;
+}
+static int adc_snapshot(void)
+{
+    uint16_t age=0, spread=0;
+    if (!adc_snapshot_into(adc_samples, &age, &spread)) { return 0; }
+    angle_age_us=age;
+    angle_spread=spread;
     adc_done=1;
     return 1;
 }
@@ -699,7 +725,56 @@ void TIM1_UP_IRQHandler(void)
     }
     ++g_mr.ticks;
     if (g_mr.state==MR_DONE || g_mr.state==MR_FAULT) { goto finished; }
+#if defined(FC_WIRELESS_20_13) && FC_WIRELESS_20_13
+    if (g_mr.state!=MR_IDLE || spi_active) {
+        if (wl_missed_step && wl_stash_len < 2U && wl_consec_miss < MR_WIRELESS_MAX_CONSEC_MISS) {
+            WlStashSlot *sl = &wl_stash[wl_stash_tail];
+            uint16_t age = 0, spread = 0;
+            if (!(GPIOA->IDR & (1U<<5)) && key_released) {
+                stop(MR_LOCAL_STOP); goto finished;
+            }
+            sl->sample_tick = now_us();
+            sl->encoder = (uint16_t)TIM4->CNT;
+            sl->supply_mv = (uint16_t)((supply_sum * 36300U + 16384U) / 32768U);
+            sl->adc_ok = (uint8_t)adc_snapshot_into(sl->samples, &age, &spread);
+            sl->angle_age_us = age;
+            sl->angle_spread = spread;
+#if !LIVE52_BENCH && THREE_BOARD_IP570_DRIVE
+            if (sl->supply_mv < 7000U || sl->supply_mv > 14000U) {
+                stop(MR_RANGE_ERROR); goto finished;
+            }
+            if (sl->adc_ok) {
+                /* Enforce +/-20 deg angle guard immediately on the exact 20 ms tick. */
+                uint32_t ssum = 0; uint16_t slo = UINT16_MAX, shi = 0; unsigned si;
+                for (si = 0U; si < MR_ADC_WINDOW; ++si) {
+                    uint16_t sv = sl->samples[si];
+                    ssum += sv;
+                    if (sv < slo) { slo = sv; }
+                    if (sv > shi) { shi = sv; }
+                }
+                ssum -= (uint32_t)shi + (uint32_t)slo;
+                {
+                    const int32_t sn = (int32_t)(MR_ADC_WINDOW - 2U);
+                    const int32_t sdiv = 1000000 * sn;
+                    int64_t ssc = ((int32_t)MR_ANGLE_ZERO * sn - (int32_t)ssum) * MR_ANGLE_Q16_NUMERATOR;
+                    int32_t sang = (int32_t)((ssc + (ssc < 0 ? -sdiv/2 : sdiv/2)) / sdiv);
+                    if (sang > MR_DRIVE_ANGLE_LIMIT_Q16 || sang < -MR_DRIVE_ANGLE_LIMIT_Q16) {
+                        stop(MR_CAPTURE_ERROR); goto finished;
+                    }
+                }
+            }
+#endif
+            wl_stash_tail = (uint8_t)((wl_stash_tail + 1U) & 1U);
+            ++wl_stash_len;
+            ++wl_stashed_cnt;
+            goto finished;
+        }
+        stop(MR_OVERRUN); goto finished;
+    }
+    wl_missed_step = 0; wl_boundary_armed = 0; wl_step_stashed = 0;
+#else
     if (g_mr.state!=MR_IDLE || spi_active) { stop(MR_OVERRUN); goto finished; }
+#endif
 #if !IP570_LOCAL_EXPERIMENT
     if (!(GPIOA->IDR&(1U<<5))
 #if THREE_BOARD_IP570_DRIVE
@@ -776,7 +851,11 @@ void TIM2_IRQHandler(void)
                 stop(MR_APPLY_TIMEOUT);
                 return;
             }
+#if defined(FC_WIRELESS_20_13) && FC_WIRELESS_20_13
+            TIM2->CCR1=(uint16_t)(CURRENT_RECORD.sample_tick+(wl_missed_step?MR_WIRELESS_DRAIN_US:MR_ACK_DEADLINE_US));
+#else
             TIM2->CCR1=(uint16_t)(CURRENT_RECORD.sample_tick+MR_ACK_DEADLINE_US);
+#endif
 #if IP570_SCHEDULE_REPLAY
             CURRENT_RECORD.applied_pwm=IP570_FIXTURE_PWM(step);
             CURRENT_RECORD.boundary_tick=now_us();
@@ -797,6 +876,52 @@ void TIM2_IRQHandler(void)
 #endif
             g_mr.state=MR_WAIT_BOUNDARY;
             TIM3->SR=0xfffeU; TIM3->DIER=1;
+#endif
+#if defined(FC_WIRELESS_20_13) && FC_WIRELESS_20_13
+        } else if (!wl_missed_step && (g_mr.state==MR_WAIT_RESULT || g_mr.state==MR_READ_RESULT)) {
+            ++wl_consec_miss; ++wl_total_misses;
+            if (wl_consec_miss > wl_max_consec_miss) { wl_max_consec_miss = wl_consec_miss; }
+            if (wl_consec_miss >= MR_WIRELESS_MAX_CONSEC_MISS) {
+                stop(MR_COMMAND_TIMEOUT); return;
+            }
+            wl_missed_step = 1;
+            pending_pwm = 0;
+            if (elapsed(CURRENT_RECORD.sample_tick) < MR_APPLY_US - 20U) {
+                TIM2->CCR1 = (uint16_t)(CURRENT_RECORD.sample_tick + MR_APPLY_US);
+            } else {
+                while (elapsed(CURRENT_RECORD.sample_tick) < MR_APPLY_US) {}
+                if (elapsed(CURRENT_RECORD.sample_tick) > MR_BOUNDARY_LATEST_US) {
+                    stop(MR_APPLY_TIMEOUT); return;
+                }
+                TIM2->CCR1 = (uint16_t)(CURRENT_RECORD.sample_tick + MR_WIRELESS_DRAIN_US);
+                TIM3->CCER &= ~(1U<<12);
+                GPIOB->CRL = (GPIOB->CRL & ~0xf0U) | 0x20U;
+                GPIOB->BRR = 1U<<1;
+                motor_zero();
+                wl_boundary_armed = 1;
+                TIM3->SR = 0xfffeU; TIM3->DIER = 1;
+            }
+        } else if (wl_missed_step && !wl_boundary_armed && !boundary_done &&
+                   (g_mr.state==MR_ADC || g_mr.state==MR_SEND_Y ||
+                    g_mr.state==MR_WAIT_RESULT || g_mr.state==MR_READ_RESULT)) {
+            unsigned age = elapsed(CURRENT_RECORD.sample_tick);
+#if LIVE52_BENCH
+            if ((TIM3->CCER&(1U<<12)) || TIM3->CCR4 ||
+                (GPIOB->ODR&((1U<<1)|(1U<<12)|(1U<<13)))) {
+                stop(MR_RANGE_ERROR); return;
+            }
+#endif
+            if (age < MR_APPLY_US || age > MR_BOUNDARY_LATEST_US) {
+                stop(MR_APPLY_TIMEOUT); return;
+            }
+            pending_pwm = 0;
+            TIM2->CCR1 = (uint16_t)(CURRENT_RECORD.sample_tick + MR_WIRELESS_DRAIN_US);
+            TIM3->CCER &= ~(1U<<12);
+            GPIOB->CRL = (GPIOB->CRL & ~0xf0U) | 0x20U;
+            GPIOB->BRR = 1U<<1;
+            motor_zero();
+            wl_boundary_armed = 1;
+            TIM3->SR = 0xfffeU; TIM3->DIER = 1;
 #endif
         } else {
             stop(g_mr.state==MR_WAIT_BOUNDARY || g_mr.state==MR_SEND_ACK?MR_APPLY_TIMEOUT:MR_COMMAND_TIMEOUT);
@@ -939,7 +1064,11 @@ void TIM3_IRQHandler(void)
     __disable_irq();
     if (TIM3->SR&1U) {
         TIM3->SR=0xfffeU; TIM3->DIER=0;
+#if defined(FC_WIRELESS_20_13) && FC_WIRELESS_20_13
+        if (!IP570_SCHEDULE_REPLAY && (g_mr.state==MR_WAIT_BOUNDARY || (wl_missed_step && wl_boundary_armed && !boundary_done))) {
+#else
         if (!IP570_SCHEDULE_REPLAY && g_mr.state==MR_WAIT_BOUNDARY) {
+#endif
 #if THREE_BOARD_IP570_DRIVE
             int32_t pwm=pending_pwm;
             if (elapsed(CURRENT_RECORD.sample_tick)>MR_BOUNDARY_LATEST_US) {
@@ -954,6 +1083,9 @@ void TIM3_IRQHandler(void)
 #else
 #if IP570_LOCAL_EXPERIMENT
             if (pwm==0) { motor_zero(); }
+            else
+#elif defined(FC_WIRELESS_20_13) && FC_WIRELESS_20_13
+            if (wl_missed_step && pwm==0) { motor_zero(); }
             else
 #endif
             {
@@ -1082,6 +1214,20 @@ static void timing_dump_poll(void)
                 (unsigned)LIVE52_BENCH,(unsigned long)g_mr.state,(unsigned long)g_mr.fault,
                 (unsigned)supply_raw_mv,(unsigned long)((supply_sum*36300U+16384U)/32768U),
                 (unsigned)supply_count,(unsigned)((GPIOA->IDR>>5)&1U),(unsigned long)g_mr.ready_edges);
+#if defined(FC_WIRELESS_20_13) && FC_WIRELESS_20_13 && !LIVE52_BENCH
+            --adc_line_len;
+            adc_line_len+=(unsigned)snprintf(adc_line+adc_line_len,sizeof(adc_line)-adc_line_len,
+                " pos=%ld ang=%ld pre=%lu"
+#if MR_STATIONARY_TAKEOVER
+                " still=%u cretry=%u"
+#endif
+                "\n",
+                (long)pre_position,(long)pre_angle,(unsigned long)pre_count
+#if MR_STATIONARY_TAKEOVER
+                ,(unsigned)pre_still,(unsigned)capture_retries
+#endif
+                );
+#endif
             adc_dump=5U;
         } else if (adc_dump==6U) {
             adc_line_len=(unsigned)snprintf(adc_line,sizeof(adc_line),
@@ -1094,6 +1240,13 @@ static void timing_dump_poll(void)
             --adc_line_len; /* Replace the newline. */
             adc_line_len+=(unsigned)snprintf(adc_line+adc_line_len,sizeof(adc_line)-adc_line_len,
                 " resent=%u last_resent=%u\n",resend_count,resent_row);
+#endif
+#if defined(FC_WIRELESS_20_13) && FC_WIRELESS_20_13
+            --adc_line_len;
+            adc_line_len+=(unsigned)snprintf(adc_line+adc_line_len,sizeof(adc_line)-adc_line_len,
+                " wl_miss=%lu wl_cmax=%u wl_late=%lu wl_stash=%lu\n",
+                (unsigned long)wl_total_misses,(unsigned)wl_max_consec_miss,
+                (unsigned long)wl_max_late_us,(unsigned long)wl_stashed_cnt);
 #endif
             adc_dump=5U;
         } else
@@ -1554,6 +1707,26 @@ void MrPoll(void)
                 if (!timing.reject && !key_preview_requested()) { timing.reject=32U; }
 #endif
                 if (timing.reject) {
+#if defined(FC_WIRELESS_20_13) && FC_WIRELESS_20_13 && MR_STATIONARY_TAKEOVER
+                    if (pre_count>=2U && pre_count>key_after_count &&
+                        (timing.reject & ~(1U|8U|16U|32U))==0U &&
+                        timing.start_seq<=pre_count && (pre_count-timing.start_seq)<=3U) {
+                        /* Wireless SeedInitial crossed a 20 ms prearm tick or hand moved:
+                         * withdraw uncommitted session and retry just like first_sample_still(). */
+                        motor_zero();
+                        key_ready=0;
+                        key_request=capture_retry=hello_due=1;
+                        key_after_count=pre_count;
+                        capture_check=preview_due=pre_still=0;
+                        still_index=still_count=0;
+                        ++capture_retries;
+                        prepared_session=0;
+                        g_mr.session=0;
+                        g_mr.state=MR_WAIT_START;
+                        __set_PRIMASK(key);
+                        return;
+                    }
+#endif
                     stop(MR_SEQUENCE_ERROR); __set_PRIMASK(key); return;
                 }
 #endif
@@ -1572,6 +1745,11 @@ void MrPoll(void)
 #endif
 #if THREE_BOARD_IP570_DRIVE
                     max_checked_us=checked_row=0;
+#if defined(FC_WIRELESS_20_13) && FC_WIRELESS_20_13
+                    wl_missed_step=wl_boundary_armed=wl_consec_miss=wl_max_consec_miss=wl_step_stashed=0;
+                    wl_stash_head=wl_stash_tail=wl_stash_len=0;
+                    wl_total_misses=wl_max_late_us=wl_stashed_cnt=0;
+#endif
 #if LIVE52_RETRY
                     resent_row=resend_count=0;
 #endif
@@ -1632,7 +1810,11 @@ void MrPoll(void)
         CURRENT_RECORD.y_angle=angle;
         publish(MR_ADC,MR_SEND_Y);
 #else
+#if defined(FC_WIRELESS_20_13) && FC_WIRELESS_20_13
+        if (elapsed(wl_step_stashed ? CURRENT_RECORD.adc_done : CURRENT_RECORD.sample_tick)>=500U) { adc_fail(12U); }
+#else
         if (elapsed(CURRENT_RECORD.sample_tick)>=500U) { adc_fail(12U); }
+#endif
         else {
 #if THREE_BOARD_IP570_DRIVE
             if (CURRENT_RECORD.supply_mv<7000U || CURRENT_RECORD.supply_mv>14000U) {
@@ -1727,7 +1909,11 @@ void MrPoll(void)
 #if LIVE52_GUARD
             read_stage==READ_INITIAL &&
 #endif
+#if defined(FC_WIRELESS_20_13) && FC_WIRELESS_20_13
+            elapsed(CURRENT_RECORD.sample_tick)<8000U &&
+#else
             elapsed(CURRENT_RECORD.sample_tick)<2000U &&
+#endif
             MrValid(rx,MR_RESEND_MEAS,g_mr.session,step)) {
             resent_row=step+1U;
             ++resend_count;
@@ -1793,6 +1979,56 @@ void MrPoll(void)
                 if (g_mr.state==MR_READ_RESULT) {
 #if THREE_BOARD_IP570_DRIVE
                     unsigned checked;
+#if defined(FC_WIRELESS_20_13) && FC_WIRELESS_20_13
+                    checked=elapsed(CURRENT_RECORD.sample_tick);
+                    if (wl_missed_step || checked>=MR_COMMAND_DEADLINE_US) {
+                        if (!wl_missed_step) {
+                            ++wl_consec_miss; ++wl_total_misses;
+                            if (wl_consec_miss > wl_max_consec_miss) { wl_max_consec_miss = wl_consec_miss; }
+                            if (wl_consec_miss >= MR_WIRELESS_MAX_CONSEC_MISS) {
+                                stop(MR_COMMAND_TIMEOUT);
+                                __set_PRIMASK(key);
+                                return;
+                            }
+                            wl_missed_step = 1;
+                            pending_pwm = 0;
+                        }
+                        if (checked > wl_max_late_us) { wl_max_late_us = checked; }
+                        if ((uint16_t)(CURRENT_RECORD.result_done - CURRENT_RECORD.sample_tick) < MR_COMMAND_DEADLINE_US) {
+                            CURRENT_RECORD.result_done = (uint16_t)(CURRENT_RECORD.sample_tick + MR_COMMAND_DEADLINE_US);
+                        }
+                        if (boundary_done || wl_boundary_armed) {
+                            g_mr.state = MR_WAIT_BOUNDARY;
+                        } else if (elapsed(CURRENT_RECORD.sample_tick) < MR_APPLY_US - 20U) {
+                            g_mr.state = MR_WAIT_APPLY;
+                            TIM2->CCR1 = (uint16_t)(CURRENT_RECORD.sample_tick + MR_APPLY_US);
+                            TIM2->SR = 0xfffdU;
+                        } else {
+                            while (elapsed(CURRENT_RECORD.sample_tick) < MR_APPLY_US) {}
+                            if (elapsed(CURRENT_RECORD.sample_tick) > MR_BOUNDARY_LATEST_US) {
+                                stop(MR_APPLY_TIMEOUT);
+                                __set_PRIMASK(key);
+                                return;
+                            }
+                            TIM2->CCR1 = (uint16_t)(CURRENT_RECORD.sample_tick + MR_WIRELESS_DRAIN_US);
+                            TIM2->SR = 0xfffdU;
+                            TIM3->CCER &= ~(1U<<12);
+                            GPIOB->CRL = (GPIOB->CRL & ~0xf0U) | 0x20U;
+                            GPIOB->BRR = 1U<<1;
+                            motor_zero();
+                            wl_boundary_armed = 1;
+                            TIM3->SR = 0xfffeU; TIM3->DIER = 1;
+                            g_mr.state = MR_WAIT_BOUNDARY;
+                        }
+                    } else {
+                        wl_consec_miss = 0;
+                        if (!IP570_SCHEDULE_REPLAY) { pending_pwm=MrDrivePwm(u,CURRENT_RECORD.supply_mv); }
+                        g_mr.state=MR_WAIT_APPLY;
+                        TIM2->CCR1=(uint16_t)(CURRENT_RECORD.sample_tick+MR_APPLY_US);
+                        TIM2->SR=0xfffdU;
+                        if (checked>max_checked_us) { max_checked_us=checked; checked_row=step+1U; }
+                    }
+#else
                     if (!IP570_SCHEDULE_REPLAY) { pending_pwm=MrDrivePwm(u,CURRENT_RECORD.supply_mv); }
                     checked=elapsed(CURRENT_RECORD.sample_tick);
                     if (checked>=MR_COMMAND_DEADLINE_US) {
@@ -1803,6 +2039,7 @@ void MrPoll(void)
                         TIM2->SR=0xfffdU;
                         if (checked>max_checked_us) { max_checked_us=checked; checked_row=step+1U; }
                     }
+#endif
 #else
                     g_mr.state=MR_WAIT_BOUNDARY;
                     TIM3->SR=0xfffeU; TIM3->DIER=1;
@@ -1823,6 +2060,15 @@ void MrPoll(void)
 #if MR_LONG_RUN
                 unsigned ack=(uint16_t)(last_cs-CURRENT_RECORD.sample_tick);
                 unsigned boundary=(uint16_t)(CURRENT_RECORD.boundary_tick-CURRENT_RECORD.sample_tick);
+#if defined(FC_WIRELESS_20_13) && FC_WIRELESS_20_13
+                if (ack >= (wl_missed_step ? MR_WIRELESS_DRAIN_US : MR_ACK_DEADLINE_US)) {
+                    stop(MR_APPLY_TIMEOUT);
+                    __set_PRIMASK(key);
+                    return;
+                }
+                if (!wl_missed_step && ack > g_mr.max_ack_us) { g_mr.max_ack_us = ack; }
+                if (boundary > g_mr.max_boundary_us) { g_mr.max_boundary_us = boundary; }
+#else
                 if (ack>=MR_ACK_DEADLINE_US) {
 #if THREE_BOARD_IP570_DRIVE
                     stop(MR_APPLY_TIMEOUT);
@@ -1835,12 +2081,75 @@ void MrPoll(void)
                 if (ack>g_mr.max_ack_us) { g_mr.max_ack_us=ack; }
                 if (boundary>g_mr.max_boundary_us) { g_mr.max_boundary_us=boundary; }
 #endif
+#endif
 #if IP570_EXPERIMENT_B
                 b_applied(&CURRENT_RECORD);
 #endif
                 TIM2->DIER &= ~2U;
                 ++step; g_mr.count=step;
+#if defined(FC_WIRELESS_20_13) && FC_WIRELESS_20_13
+                wl_missed_step = 0; wl_boundary_armed = 0; wl_step_stashed = 0;
+                if (step < MR_MAX_STEPS && wl_stash_len > 0U) {
+                    WlStashSlot sl = wl_stash[wl_stash_head];
+                    uint16_t s_tick = sl.sample_tick;
+                    uint16_t s_enc  = sl.encoder;
+                    unsigned s_age  = (uint16_t)(now_us() - s_tick);
+                    unsigned pre_missed = (s_age >= MR_COMMAND_DEADLINE_US - 500U) ? 1U : 0U;
+                    wl_stash_head = (uint8_t)((wl_stash_head + 1U) & 1U);
+                    --wl_stash_len;
+                    if (s_age >= 36000U) {
+                        stop(MR_OVERRUN);
+                    } else if (pre_missed && (wl_consec_miss + 1U) >= MR_WIRELESS_MAX_CONSEC_MISS) {
+                        ++wl_consec_miss; ++wl_total_misses;
+                        if (wl_consec_miss > wl_max_consec_miss) { wl_max_consec_miss = wl_consec_miss; }
+                        stop(MR_COMMAND_TIMEOUT);
+                    } else if (!(GPIOA->IDR & (1U<<5)) && key_released) {
+                        stop(MR_LOCAL_STOP);
+                    } else if (!sl.adc_ok) {
+                        adc_fail(10U);
+                    } else {
+                        unsigned si;
+                        unsigned interval = (uint16_t)(s_tick - g_mr.records[(step - 1U) % MR_RECORD_STEPS].sample_tick);
+                        if (interval < g_mr.min_interval_us) { g_mr.min_interval_us = interval; }
+                        if (interval > g_mr.max_interval_us) { g_mr.max_interval_us = interval; }
+                        if (step >= MR_RECORD_STEPS) { ++g_mr.overwritten_rows; }
+                        g_mr.active_step = step;
+                        wl_step_stashed = 1;
+                        CURRENT_RECORD.ready_tick = CURRENT_RECORD.y_sent = CURRENT_RECORD.result_done = CURRENT_RECORD.boundary_tick = 0;
+                        CURRENT_RECORD.requested_u_q32 = 0; CURRENT_RECORD.applied_pwm = 0;
+                        CURRENT_RECORD.supply_mv = sl.supply_mv; CURRENT_RECORD.fault = 0;
+                        CURRENT_RECORD.step = step; CURRENT_RECORD.sample_tick = s_tick; CURRENT_RECORD.encoder = s_enc;
+                        for (si = 0U; si < MR_ADC_WINDOW; ++si) { adc_samples[si] = sl.samples[si]; }
+                        angle_age_us = sl.angle_age_us;
+                        angle_spread = sl.angle_spread;
+                        adc_done = 1; boundary_done = 0;
+                        CURRENT_RECORD.adc_done = now_us();
+                        TIM2->SR = 0xfffdU;
+                        if (pre_missed) {
+                            ++wl_consec_miss; ++wl_total_misses;
+                            if (wl_consec_miss > wl_max_consec_miss) { wl_max_consec_miss = wl_consec_miss; }
+                            wl_missed_step = 1; pending_pwm = 0;
+                            motor_zero();
+                            if (s_age < MR_APPLY_US - 250U) {
+                                TIM2->CCR1 = (uint16_t)(s_tick + MR_APPLY_US);
+                            } else {
+                                CURRENT_RECORD.applied_pwm = 0;
+                                CURRENT_RECORD.boundary_tick = (uint16_t)(s_tick + MR_APPLY_US);
+                                boundary_done = 1;
+                                TIM2->CCR1 = (uint16_t)(s_tick + MR_WIRELESS_DRAIN_US);
+                            }
+                        } else {
+                            TIM2->CCR1 = (uint16_t)(s_tick + MR_COMMAND_DEADLINE_US);
+                        }
+                        TIM2->DIER |= 2U;
+                        g_mr.state = MR_ADC;
+                    }
+                } else {
+                    g_mr.state = (step == MR_MAX_STEPS) ? MR_DONE : MR_IDLE;
+                }
+#else
                 g_mr.state=(step==MR_MAX_STEPS)?MR_DONE:MR_IDLE;
+#endif
                 if (g_mr.state==MR_DONE) {
                     motor_zero();
                     TIM1->DIER=1;

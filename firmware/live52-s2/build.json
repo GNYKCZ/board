@@ -1,0 +1,50 @@
+{
+  "profile": 52,
+  "preload_groups": 2,
+  "material_slots": 4,
+  "compiler": "ARM Compiler 5.06 update 6 build 750",
+  "optimization": "O1",
+  "public_test_seed": true,
+  "boards": {
+    "G": {
+      "project": "Gateway/G.uvprojx",
+      "target": "Live52",
+      "sha256": {
+        "G.axf": "d5e69f40ffe7b275d1d54c5dcb0067d996a4f9392b90ba9ba969e4af75abb9e2",
+        "G.map": "ee6549c63cf17ab12f75213b75e64b656cd0e182dc9a3b47524819be24e84be0",
+        "G.hex": "ddafd5af702403c23c5b14515501adb0dd0624e33336ae4b61f6ee41d2f9734f",
+        "G.build.log": "11a79b59f0f4647e1f5ac284e2dc8faccf6a2dbe23663b9ea5ea99ab28425511"
+      }
+    },
+    "M": {
+      "project": "motor/USER/M.uvprojx",
+      "target": "Live52",
+      "sha256": {
+        "M.axf": "c4697a597e8f23044460f5a511dc334aaa5c52c68015c2c7d63bb5de45226b84",
+        "M.map": "ffd36365da2c2a9b37e7a403aacbbd23bb40a70d906c71562ae7e070af9515c7",
+        "M.hex": "e3844f6612c694566c84a57dfc34286f26fd4a677d0b8c7a2592e372354e916e",
+        "M.build.log": "ae2a5423ead4aeeaad19488f70f6685934795b99dfeee47df8f5b703124ef530"
+      }
+    },
+    "P1": {
+      "project": "P1/P1.uvprojx",
+      "target": "Live52",
+      "sha256": {
+        "P1.axf": "1e496bcff1450b151011362442e2378fef1554b870b0986224decb83143aa603",
+        "P1.map": "a37d37b0630b79e35111c7b2b62e9f441dbb02313e8e56771a11b964628c8e98",
+        "P1.hex": "17b16f7fec4619a58bd81faba379511b5317ef6fe51eecd055b7054c3d68936d",
+        "P1.build.log": "73176714cfc157af9398910ece1c92ef079580f2ff25f504522807254999de2b"
+      }
+    },
+    "P2": {
+      "project": "P2/P2.uvprojx",
+      "target": "Live52",
+      "sha256": {
+        "P2.axf": "d4a4a8a0e09e7c2d827f803188923501231c7dbb7dd1a0aa5051a5c58f3082b5",
+        "P2.map": "24f705fa8fd2306a678fffce568caac4a8eb53c6f772a29646e8834519628e2a",
+        "P2.hex": "257059bfa5b0e9aaf0f37436261bdb5101d5ee2360f3273f54791d7e1cd39a7a",
+        "P2.build.log": "606981b8cacf77d4bd8b704f8d0d7b51a52a18026fa4f2ee659fd145acb0c568"
+      }
+    }
+  }
+}

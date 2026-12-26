@@ -105,6 +105,10 @@ enum { WAIT_HELLO, WAIT_FIRST, WAIT_OUTPUT, WAIT_READ, WAIT_ACK,
 };
 static unsigned hello_seen, start_requested, committed, row, m_confirmed, ready_reported;
 static uint32_t phase_started, last_hello, retry_at, start_at;
+#if defined(FC_WIRELESS_20_13) && FC_WIRELESS_20_13
+volatile uint32_t g_wl_misses;
+volatile uint16_t g_wl_hist[10]; /* <3,3-5,5-7,7-9,9-10.5,10.5-11.5,11.5-12.5,12.5-15,15-20,>=20 ms */
+#endif
 #if GW_E3_DISTURBANCE
 #if !(THREE_BOARD_IP570_DRIVE && GW_STATE3_DISPLAY_TRACE && THREE_BOARD_IP570_VENDOR_MATCH == 8) || \
     IP570_EXPERIMENT_C || IP570_SCHEDULE_REPLAY || !GW_LIVE_REFILL_TRACE
@@ -124,7 +128,7 @@ void MotorTest_DisturbanceArm(void)
     }
 }
 #endif
-#if IP570_SCHEDULE_REPLAY
+#if IP570_SCHEDULE_REPLAY || (defined(FC_WIRELESS_20_13) && FC_WIRELESS_20_13)
 static int32_t held_measurement[SC_INPUT];
 #endif
 static uint64_t m_boot, generation;
@@ -255,7 +259,11 @@ static int replay_result(const uint8_t *f,uint32_t now)
 {
     uint64_t reason=MrGet64(f+MR_DATA_OFFSET);
     int prepared=(g_motor_test.phase==WAIT_ACK);
+#if defined(FC_WIRELESS_20_13) && FC_WIRELESS_20_13
+    if (now-phase_started>=52U) { return fail(427U); }
+#else
     if (now-phase_started>=9U) { return fail(427U); }
+#endif
     if (prepared) {
         if ((reason!=MR_RESULT && reason!=MR_CONFIRM) ||
             g_motor_budget.last_retry_row==row+1U) { return fail(412U); }
@@ -404,7 +412,11 @@ static int receive(const uint8_t f[64],uint32_t now)
              * MR_REPLAY. This coarse G bound includes transfer and tick skew. */
             if (hello_seen && type==MR_READ && g_motor_test.phase==WAIT_READ &&
                 g_motor_budget.rejected_fields==16U &&
+#if defined(FC_WIRELESS_20_13) && FC_WIRELESS_20_13
+                g_motor_budget.last_retry_row!=row+1U && now-phase_started<52U) {
+#else
                 g_motor_budget.last_retry_row!=row+1U && now-phase_started<9U) {
+#endif
                 return request_read_retry();
             }
 #endif
@@ -511,11 +523,18 @@ static int receive(const uint8_t f[64],uint32_t now)
 #if !THREE_BOARD_IP570_SHADOW
                 y[0]!=three_y[slot][0] || y[1]!=three_y[slot][1] ||
 #endif
+#if defined(FC_WIRELESS_20_13) && FC_WIRELESS_20_13
+                (Gateway_State()!=GW_FLOW_READY &&
+                 !(committed && Gateway_State()==GW_FLOW_MAINTENANCE))) {
+                return fail(405U);
+            }
+#else
                 (Gateway_State()!=GW_FLOW_READY &&
                  !(IP570_SCHEDULE_REPLAY && committed && Gateway_State()==GW_FLOW_MAINTENANCE))) {
                 return fail(405U);
             }
-#if IP570_SCHEDULE_REPLAY
+#endif
+#if IP570_SCHEDULE_REPLAY || (defined(FC_WIRELESS_20_13) && FC_WIRELESS_20_13)
             if (Gateway_State()==GW_FLOW_MAINTENANCE) {
                 /* One validated input can arrive while the previous round's
                  * correction or material credit is still in flight. */
@@ -601,14 +620,24 @@ static int receive(const uint8_t f[64],uint32_t now)
 #endif
             unsigned apply_age=(uint16_t)(boundary-sample_tick);
             unsigned command_age=(uint16_t)(result-sample_tick);
+#if defined(FC_WIRELESS_20_13) && FC_WIRELESS_20_13
+            int wl_missed=(command_age>=MR_COMMAND_DEADLINE_US);
+#endif
             g_motor_timing.ack_tick=Timebase_Microseconds();
             g_motor_timing.ack_ms=now;
             g_motor_timing.ack_row=row+1U;
             g_motor_timing.ready_ms=g_motor_timing.ready_tick=0U;
             g_motor_timing.flags=(g_motor_timing.flags&~MOTOR_TIMING_READY)|MOTOR_TIMING_ACK;
+#if defined(FC_WIRELESS_20_13) && FC_WIRELESS_20_13
+            if (boundary>UINT16_MAX || result>UINT16_MAX ||
+                apply_age<MR_APPLY_US || apply_age>MR_BOUNDARY_LATEST_US ||
+                (wl_missed && (command_age>=MR_WIRELESS_DRAIN_US || pwm!=0))) { return fail(408U); }
+            if (wl_missed) { ++g_wl_misses; }
+#else
             if (boundary>UINT16_MAX || result>UINT16_MAX ||
                 apply_age<MR_APPLY_US || apply_age>MR_BOUNDARY_LATEST_US ||
                 command_age>=MR_COMMAND_DEADLINE_US) { return fail(408U); }
+#endif
             if (supply<7000U || supply>14000U) { return fail(408U); }
 #if MR_LOW_SPEED_COMP
             sent+=(int64_t)low_speed_trim_q14*MR_TRIM_Q32_SCALE;
@@ -616,10 +645,19 @@ static int receive(const uint8_t f[64],uint32_t now)
 #if IP570_SCHEDULE_REPLAY
             if (pwm!=IP570_FIXTURE_PWM(row) || supply!=IP570_FIXTURE_SUPPLY_MV) { return fail(408U); }
 #elif defined(MR_MOTION_FF_LIMIT_MV)
+#if defined(FC_WIRELESS_20_13) && FC_WIRELESS_20_13
+            if (!wl_missed && (pwm < MrDrivePwm(sent-MR_MOTION_FF_LIMIT_Q32,supply) ||
+                pwm > MrDrivePwm(sent+MR_MOTION_FF_LIMIT_Q32,supply))) { return fail(408U); }
+#else
             if (pwm < MrDrivePwm(sent-MR_MOTION_FF_LIMIT_Q32,supply) ||
                 pwm > MrDrivePwm(sent+MR_MOTION_FF_LIMIT_Q32,supply)) { return fail(408U); }
+#endif
+#else
+#if defined(FC_WIRELESS_20_13) && FC_WIRELESS_20_13
+            if (!wl_missed && pwm!=MrDrivePwm(sent,supply)) { return fail(408U); }
 #else
             if (pwm!=MrDrivePwm(sent,supply)) { return fail(408U); }
+#endif
 #endif
 #if !GW_STATE3_DISPLAY_TRACE || (THREE_BOARD_IP570_VENDOR_MATCH < 3 || THREE_BOARD_IP570_VENDOR_MATCH == 8)
             applied_q32=(int64_t)pwm*supply*INT64_C(4294967296)/7200000;
@@ -677,6 +715,16 @@ static int receive(const uint8_t f[64],uint32_t now)
                 g_motor_budget.command_row=row+1U;
             }
             ++g_motor_budget.commands;
+#if defined(FC_WIRELESS_20_13) && FC_WIRELESS_20_13
+            {
+                unsigned b = (command_age < 3000U) ? 0U : (command_age < 5000U) ? 1U :
+                             (command_age < 7000U) ? 2U : (command_age < 9000U) ? 3U :
+                             (command_age < 10500U) ? 4U : (command_age < 11500U) ? 5U :
+                             (command_age < 12500U) ? 6U : (command_age < 15000U) ? 7U :
+                             (command_age < 20000U) ? 8U : 9U;
+                ++g_wl_hist[b];
+            }
+#endif
 #if !THREE_BOARD_IP570_STATE3
             g_motor_test.trace[slot].pwm=(int16_t)pwm;
             g_motor_test.trace[slot].supply_mv=(uint16_t)supply;
@@ -812,6 +860,10 @@ int MotorTest_Start(uint32_t now)
 #endif
         initial_sequence=preview_sequence; g_motor_test.initial_preview=initial_sequence;
         memset(&g_motor_budget,0,sizeof(g_motor_budget));
+#if defined(FC_WIRELESS_20_13) && FC_WIRELESS_20_13
+        g_wl_misses=0U;
+        memset((void *)g_wl_hist,0,sizeof(g_wl_hist));
+#endif
     }
 #endif
     if (ThreeBoardTest_Start(now)!=0) { return -1; }
@@ -863,7 +915,11 @@ int MotorTest_Poll(uint32_t now)
 #if THREE_BOARD_IP570_DRIVE
     /* These coarse G watchdogs include one tick of margin. M enforces the
      * actual deadlines on its own sample clock and reports its timestamps. */
+#if defined(FC_WIRELESS_20_13) && FC_WIRELESS_20_13
+    if (now-phase_started>=55U) {
+#else
     if (now-phase_started>=MR_COMMAND_DEADLINE_US/1000U+1U) {
+#endif
         if (g_motor_test.phase==WAIT_OUTPUT || g_motor_test.phase==WAIT_PREPARATION) {
             return fail(421U);
         }
@@ -873,7 +929,11 @@ int MotorTest_Poll(uint32_t now)
 #endif
             g_motor_test.phase==WAIT_RETRY_MEAS) { return fail(427U); }
     }
+#if defined(FC_WIRELESS_20_13) && FC_WIRELESS_20_13
+    if (g_motor_test.phase==WAIT_ACK && now-phase_started>=55U) {
+#else
     if (g_motor_test.phase==WAIT_ACK && now-phase_started>=MR_ACK_DEADLINE_US/1000U+1U) {
+#endif
         return fail(428U);
     }
 #endif
@@ -1037,7 +1097,7 @@ int MotorTest_Poll(uint32_t now)
     if ((g_motor_test.phase==WAIT_OUTPUT || g_motor_test.phase==WAIT_READ ||
          g_motor_test.phase==WAIT_ACK) && now-phase_started>=12U) { return fail(421U); }
 #endif
-#if IP570_SCHEDULE_REPLAY
+#if IP570_SCHEDULE_REPLAY || (defined(FC_WIRELESS_20_13) && FC_WIRELESS_20_13)
     if (g_motor_test.phase==WAIT_PREPARATION && Gateway_State()==GW_FLOW_READY) {
         if (Gateway_SubmitMeasurement(three_first+row,held_measurement,phase_started,now)!=0) {
             return fail(406U);
@@ -1046,7 +1106,11 @@ int MotorTest_Poll(uint32_t now)
         work=1;
     }
 #endif
+#if defined(FC_WIRELESS_20_13) && FC_WIRELESS_20_13
+    if (g_motor_test.phase==WAIT_NEXT && now-phase_started>=80U) { return fail(422U); }
+#else
     if (g_motor_test.phase==WAIT_NEXT && now-phase_started>=40U) { return fail(422U); }
+#endif
     if (g_motor_test.phase==WAIT_FIRST && now-phase_started>=2000U) {
         return restart(now);
     }

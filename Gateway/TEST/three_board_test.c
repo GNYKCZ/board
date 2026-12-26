@@ -262,7 +262,11 @@ int ThreeBoardTest_Prepare(uint32_t now)
 #endif
     config.round_budget_ms = THREE_BOARD_LONG_RUN ? GW_TEST_PERIOD_MS : GW_TEST_ROUND_BUDGET_MS;
 #if GW_ENABLE_MOTOR_SPI && MR_LONG_RUN
+#if defined(FC_WIRELESS_20_13) && FC_WIRELESS_20_13
+    config.round_budget_ms = 55U;
+#else
     config.round_budget_ms = MR_PERIOD_US / 1000U;
+#endif
 #endif
     config.startup_budget_ms = GW_BOOT_TIMEOUT_MS;
     config.maintenance_budget_ms = GW_BOOT_TIMEOUT_MS;

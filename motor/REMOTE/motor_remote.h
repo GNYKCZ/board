@@ -134,7 +134,11 @@
 #if !LIVE52_GUARD
 #error Shared retry requires Guard
 #endif
+#if defined(FC_WIRELESS_20_13) && FC_WIRELESS_20_13
+#define MR_REPLAY_BEFORE_US 48000U
+#else
 #define MR_REPLAY_BEFORE_US 7500U
+#endif
 #if LIVE52_BENCH
 /* One fault per 128 rows, cycling through the four eligible directions. */
 #define MR_INJECT_ROW(i,offset) (((i)+1U)%512U==(offset))
@@ -193,7 +197,24 @@ unsigned MrFrameBytes(uint8_t type);
 #endif
 /* Reject a mismatched live motor or gateway during the initial handshake. */
 #if LIVE52_MG1125
+#if defined(FC_WIRELESS_20_13) && FC_WIRELESS_20_13
+#ifndef FC_WIRELESS_APPLY_MS
+#define FC_WIRELESS_APPLY_MS 13
+#endif
+#if FC_WIRELESS_APPLY_MS == 10
+#define MR_WIRE_PROFILE 0x52585730UL
+#elif FC_WIRELESS_APPLY_MS == 11
+#define MR_WIRE_PROFILE 0x52585731UL
+#elif FC_WIRELESS_APPLY_MS == 12
+#define MR_WIRE_PROFILE 0x52585732UL
+#elif FC_WIRELESS_APPLY_MS == 13
+#define MR_WIRE_PROFILE 0x52585736UL
+#else
+#error Unsupported FC_WIRELESS_APPLY_MS (expected 10, 11, 12, or 13)
+#endif
+#else
 #define MR_WIRE_PROFILE 0x52584236UL
+#endif
 #elif LIVE52_SHARED_RETRY
 #define MR_WIRE_PROFILE 0x52584235UL
 #elif LIVE52_GUARD
@@ -206,7 +227,22 @@ unsigned MrFrameBytes(uint8_t type);
 #define MR_WIRE_PROFILE (0x52544230UL + LIVE52_RETRY)
 #endif
 #elif LIVE52_MG1125
+#if defined(FC_WIRELESS_20_13) && FC_WIRELESS_20_13
+#ifndef FC_WIRELESS_APPLY_MS
+#define FC_WIRELESS_APPLY_MS 13
+#endif
+#if FC_WIRELESS_APPLY_MS == 11
+#define MR_WIRE_PROFILE 0x5258574AUL
+#elif FC_WIRELESS_APPLY_MS == 12
+#define MR_WIRE_PROFILE 0x5258574BUL
+#elif FC_WIRELESS_APPLY_MS == 13
+#define MR_WIRE_PROFILE 0x5258574CUL
+#else
+#error Unsupported live FC_WIRELESS_APPLY_MS (expected 11, 12, or 13)
+#endif
+#else
 #define MR_WIRE_PROFILE 0x52584D36UL
+#endif
 #elif LIVE52_SHARED_RETRY
 #define MR_WIRE_PROFILE 0x52584D35UL
 #elif LIVE52_GUARD
@@ -230,10 +266,33 @@ unsigned MrFrameBytes(uint8_t type);
 #if THREE_BOARD_IP570_BDF2
 #include "bdf2_ip570.h"
 #endif
+#if defined(FC_WIRELESS_20_13) && FC_WIRELESS_20_13
+#if FC_WIRELESS_APPLY_MS == 10
+#define MR_COMMAND_DEADLINE_US 9000U
+#define MR_APPLY_US 10000U
+#define MR_ACK_DEADLINE_US 12000U
+#elif FC_WIRELESS_APPLY_MS == 11
+#define MR_COMMAND_DEADLINE_US 10850U
+#define MR_APPLY_US 11000U
+#define MR_ACK_DEADLINE_US 13000U
+#elif FC_WIRELESS_APPLY_MS == 12
+#define MR_COMMAND_DEADLINE_US 11500U
+#define MR_APPLY_US 12000U
+#define MR_ACK_DEADLINE_US 14000U
+#else
+#define MR_COMMAND_DEADLINE_US 12500U
+#define MR_APPLY_US 13000U
+#define MR_ACK_DEADLINE_US 15000U
+#endif
+#define MR_BOUNDARY_LATEST_US (MR_APPLY_US + 150U)
+#define MR_WIRELESS_DRAIN_US 54000U
+#define MR_WIRELESS_MAX_CONSEC_MISS 6U
+#else
 #define MR_COMMAND_DEADLINE_US 9000U
 #define MR_APPLY_US IP570_APPLY_DELAY_US
 #define MR_BOUNDARY_LATEST_US (MR_APPLY_US + 150U)
 #define MR_ACK_DEADLINE_US 12000U
+#endif
 #else
 #define MR_ACK_DEADLINE_US MR_DEADLINE_US
 #endif
